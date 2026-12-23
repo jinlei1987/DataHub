@@ -1,0 +1,397 @@
+import { mask, displayResult } from "../api/privacy";
+import { computed, ref, reactive } from "vue";
+import { defineStore } from "pinia";
+import { message } from "ant-design-vue";
+import {
+  api,
+  demo,
+  desktop,
+  typeOf,
+  type Connection,
+  type Result,
+} from "../api/client";
+import { examples, tables } from "../api/demo";
+import { runDemo } from "../api/sandbox";
+
+export type CloseScope = "current" | "others" | "left" | "right" | "all";
+interface Draft {
+  initial: string;
+  id: string;
+  name: string;
+  text: string;
+  index: number;
+}
+interface Tab {
+  initial: string;
+  key: string;
+  id: string;
+  name: string;
+  text: string;
+  result?: Result;
+  error?: string;
+  ms: number;
+  running?: string;
+}
+interface Log {
+  id: string;
+  text: string;
+  time: string;
+  ms: number;
+  ok: boolean;
+}
+interface Catalog {
+  objects: string[];
+  version: string;
+}
+export const useWorkspace = defineStore("workspace", () => {
+  const saved = ref<Connection[]>([]);
+  const connections = computed(() => [...saved.value, demo]);
+  const drivers = ref<string[]>([]);
+  const catalogs = reactive<Record<string, Catalog>>({
+    demo: { objects: tables, version: "SQLite · 内存示例" },
+  });
+  const loading = ref<string[]>([]);
+  const danger = ref<{ connection: Connection; key?: string }>();
+  function requestDelete(key?: string) {
+    const c = current.value;
+    const allowed =
+      c.profile.kind === "redis" &&
+      c.profile.env !== "prod" &&
+      ["", "default"].includes(c.profile.username) &&
+      key &&
+      mask(key) === key &&
+      !key.includes("****") &&
+      !/[\x00-\x1F\x7f*?\[\]\uFFFD]/.test(key) &&
+      new TextEncoder().encode(key).length <= 512;
+    danger.value = { connection: c, key: allowed ? key : undefined };
+  }
+  function invalidate(id: string) {
+    for (const t of tabs.value.filter((t) => t.id === id)) {
+      t.result = undefined;
+      t.ms = 0;
+      t.error = "";
+    }
+    const c = saved.value.find((c) => c.id === id);
+    if (c && catalogs[id]) void connect(c);
+  }
+  const login = ref<Connection>();
+  const tabs = ref<Tab[]>([]);
+  const active = ref("");
+  const tab = computed(() => tabs.value.find((t) => t.key === active.value));
+  const lastId = ref("demo");
+  const closed = ref<Draft[]>([]);
+  const prompt = ref<{
+    count: number;
+    dirty: number;
+    running: number;
+    disconnect?: string;
+    remove: boolean;
+  }>();
+  let confirmAction: (() => void) | undefined;
+  let sequence = 1;
+  const current = computed(
+    () =>
+      connections.value.find((c) => c.id === (tab.value?.id ?? lastId.value)) ??
+      demo,
+  );
+  const history = ref<Log[]>([]);
+  const dark = ref(localStorage.getItem("theme") === "dark");
+  const pane = ref("result");
+  const controllers = new Map<string, AbortController>();
+  const busy = (id: string) => loading.value.includes(id);
+  function theme() {
+    dark.value = !dark.value;
+    localStorage.setItem("theme", dark.value ? "dark" : "light");
+  }
+  async function inventory() {
+    if (!desktop) return;
+    try {
+      const res = await api<{ profiles: Connection[]; drivers: string[] }>(
+        "inventory",
+      );
+      saved.value = res.profiles;
+      drivers.value = res.drivers;
+    } catch (e) {
+      message.error(String(e));
+    }
+  }
+  function create(id: string, name?: string, text?: string) {
+    const c = connections.value.find((c) => c.id === id);
+    if (!c) return;
+    const kind = typeOf(c);
+    const defaultText =
+      kind === "redis"
+        ? "*"
+        : kind === "mongo"
+          ? (catalogs[id]?.objects[0] ?? "") + "\n{}"
+          : kind === "dm"
+            ? "SELECT 1 FROM DUAL;"
+            : "SELECT 1;";
+    const key = crypto.randomUUID();
+    tabs.value.push({
+      key,
+      id,
+      name: name ?? "查询 " + ++sequence,
+      initial: text ?? defaultText,
+      text: text ?? defaultText,
+      ms: 0,
+    });
+    active.value = key;
+    pane.value = "result";
+  }
+  async function run(selection?: string) {
+    const t = tab.value;
+    if (!t || prompt.value) return;
+    const text = (selection || t.text).trim();
+    if (!text || t.running) return;
+    // Redis 查询只传 SCAN 模式。删除必须通过独立 IPC 并重新认证。
+    const del = text.match(/^del[ \t]+([^\s;]+);?$/i);
+    if (del && typeOf(current.value) === "redis") {
+      requestDelete(del[1]);
+      return;
+    }
+    if (
+      /\b(del|drop|delete|truncate|flushdb|flushall|unlink|update|alter|insert|replace|merge|destroy|rename|remove|deleteOne|deleteMany|dropDatabase|dropCollection|updateOne|updateMany|findOneAndDelete|replaceOne|grant|revoke|shutdown|eval|evalsha)\b/i.test(
+        text,
+      ) ||
+      (typeOf(current.value) === "redis" &&
+        /^(set|setex|mset|expire|persist|hdel|hset|incr|lpop|rpop|srem|zrem|restore|move|swapdb)\s/i.test(
+          text,
+        ))
+    ) {
+      requestDelete();
+      return;
+    }
+    const requestId = crypto.randomUUID(),
+      start = performance.now();
+    const ctrl = new AbortController();
+    controllers.set(requestId, ctrl);
+    t.running = requestId;
+    t.error = "";
+    t.result = undefined;
+    pane.value = "result";
+    try {
+      const output =
+        t.id === "demo"
+          ? await runDemo(text, ctrl.signal)
+          : await api<Result>("execute", {
+              requestId,
+              id: t.id,
+              action: "query",
+              text,
+            });
+      t.result = displayResult(output);
+    } catch (e) {
+      t.error = String(e);
+      if (tabs.value.includes(t) && t.error === "需要重新认证")
+        login.value = connections.value.find((c) => c.id === t.id);
+    } finally {
+      t.ms = Math.max(1, Math.round(performance.now() - start));
+      if (
+        tabs.value.includes(t) &&
+        mask(text) === text &&
+        !/password|passwd|token|secret|auth\s|密钥|密码/i.test(text)
+      ) {
+        history.value.unshift({
+          id: t.id,
+          time: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+          text,
+          ms: t.ms,
+          ok: !t.error,
+        });
+        history.value.length = Math.min(50, history.value.length);
+      }
+      controllers.delete(requestId);
+      t.running = undefined;
+    }
+  }
+  function cancel(t = tab.value) {
+    if (!t?.running) return;
+    if (t.id === "demo") controllers.get(t.running)?.abort();
+    else
+      void api("cancel", { requestId: t.running }).catch((e) =>
+        message.error(String(e)),
+      );
+  }
+  function targets(key: string, scope: CloseScope) {
+    const index = tabs.value.findIndex((t) => t.key === key);
+    if (index < 0) return [];
+    return tabs.value.filter(
+      (_, i) =>
+        scope === "all" ||
+        (scope === "others"
+          ? i !== index
+          : scope === "left"
+            ? i < index
+            : scope === "right"
+              ? i > index
+              : i === index),
+    );
+  }
+  function resolveClose(accepted: boolean) {
+    const action = confirmAction;
+    prompt.value = undefined;
+    confirmAction = undefined;
+    if (accepted) action?.();
+  }
+  function review(
+    group: Tab[],
+    action: () => void,
+    disconnect?: string,
+    remove = false,
+  ) {
+    if (prompt.value) return;
+    const dirty = group.filter((t) => t.initial !== t.text).length;
+    const running = group.filter((t) => t.running).length;
+    if (!dirty && !running && !remove) {
+      action();
+      return;
+    }
+    prompt.value = { count: group.length, dirty, running, disconnect, remove };
+    confirmAction = action;
+  }
+  function discard(group: Tab[], remember = true) {
+    const selected = tab.value;
+    const before = tabs.value;
+    const removed = new Set(group.map((t) => t.key));
+    const remaining = before.filter((t) => !removed.has(t.key));
+    for (const t of group) cancel(t);
+    if (remember) {
+      // 只在内存保留文本，批量关闭时优先恢复用户正在查看的标签。
+      const drafts = group.map((t) => ({
+        id: t.id,
+        name: t.name,
+        text: t.text,
+        initial: t.initial,
+        index: before.indexOf(t),
+      }));
+      const focus = selected ? group.indexOf(selected) : -1;
+      if (focus >= 0) drafts.unshift(...drafts.splice(focus, 1));
+      closed.value = [...drafts, ...closed.value].slice(0, 20);
+    }
+    if (selected && removed.has(selected.key)) {
+      lastId.value = remember ? selected.id : "demo";
+      const index = before.indexOf(selected);
+      active.value =
+        (remaining.find((t) => before.indexOf(t) > index) ?? remaining.at(-1))
+          ?.key ?? "";
+      pane.value = "result";
+    }
+    tabs.value = remaining;
+  }
+  function close(key = active.value, scope: CloseScope = "current") {
+    const group = targets(key, scope);
+    if (group.length) review(group, () => discard(group));
+  }
+  function reopen() {
+    if (prompt.value) return;
+    const draft = closed.value.shift();
+    if (!draft) return;
+    const { index, ...content } = draft;
+    const key = crypto.randomUUID();
+    tabs.value.splice(Math.min(index, tabs.value.length), 0, {
+      ...content,
+      key,
+      ms: 0,
+    });
+    active.value = key;
+    pane.value = "result";
+  }
+  async function connect(c: Connection, open = false) {
+    if (c.id === "demo" || busy(c.id)) return;
+    loading.value.push(c.id);
+    try {
+      catalogs[c.id] = await api<Catalog>("execute", {
+        requestId: crypto.randomUUID(),
+        id: c.id,
+        action: "catalog",
+        text: "",
+      });
+      if (open) create(c.id);
+    } catch (e) {
+      if (String(e) === "需要重新认证") login.value = c;
+      else message.error(String(e));
+    } finally {
+      loading.value = loading.value.filter((k) => k !== c.id);
+    }
+  }
+  function disconnect(c: Connection, remove = false) {
+    const group = tabs.value.filter((t) => t.id === c.id);
+    review(
+      group,
+      () => void finishDisconnect(c, remove),
+      c.profile.name,
+      remove,
+    );
+  }
+  async function finishDisconnect(c: Connection, remove: boolean) {
+    try {
+      await api("disconnect", { id: c.id, remove });
+      delete catalogs[c.id];
+      discard(
+        tabs.value.filter((t) => t.id === c.id),
+        false,
+      );
+      closed.value = closed.value.filter((t) => t.id !== c.id);
+      if (lastId.value === c.id) lastId.value = "demo";
+      history.value = history.value.filter((h) => h.id !== c.id);
+      if (remove) await inventory();
+    } catch (e) {
+      message.error(String(e));
+    }
+  }
+  function preview(c: Connection, object: string) {
+    if (mask(object) !== object) {
+      message.warning("对象名称含敏感信息，已限制自动预览");
+      return;
+    }
+    const type = typeOf(c),
+      quote = ["mysql", "gbase8a"].includes(type) ? "`" : '"';
+    const identifier = object
+      .split(".")
+      .map((n) => quote + n.replaceAll(quote, quote + quote) + quote)
+      .join(".");
+    let sql = "SELECT * FROM " + identifier + " LIMIT 100;";
+    if (type === "dm")
+      sql = "SELECT * FROM " + identifier + " WHERE ROWNUM <= 100;";
+    if (type === "gbase8s") sql = "SELECT FIRST 100 * FROM " + identifier + ";";
+    if (type === "mongo") sql = object + "\n{}";
+    if (type === "redis") sql = object.replace(/[?*\[\]\\]/g, "\\$&");
+    create(c.id, object, sql);
+    void run();
+  }
+  create("demo", examples[0].name, examples[0].sql);
+  return {
+    danger,
+    requestDelete,
+    invalidate,
+    saved,
+    connections,
+    drivers,
+    catalogs,
+    loading,
+    busy,
+    login,
+    tabs,
+    active,
+    tab,
+    current,
+    history,
+    dark,
+    pane,
+    theme,
+    inventory,
+    create,
+    run,
+    cancel,
+    close,
+    targets,
+    closed,
+    reopen,
+    prompt,
+    resolveClose,
+    connect,
+    disconnect,
+    preview,
+  };
+});

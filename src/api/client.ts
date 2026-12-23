@@ -1,0 +1,92 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+export const desktop = isTauri();
+export const engines = {
+  mysql: ["MySQL", 3306, ""],
+  postgres: ["PostgreSQL", 5432, "postgres"],
+  dm: ["达梦 DM8", 5236, ""],
+  kingbase: ["人大金仓", 54321, "test"],
+  gbase8a: ["GBase 8a", 5258, ""],
+  gbase8s: ["GBase 8s", 9088, ""],
+  gbase8c: ["GBase 8c", 5432, ""],
+  redis: ["Redis", 6379, "0"],
+  mongo: ["MongoDB", 27017, "admin"],
+} as const;
+export type Kind = keyof typeof engines;
+export interface Profile {
+  name: string;
+  kind: Kind;
+  host: string;
+  port: number;
+  env: string;
+  database: string;
+  username: string;
+  server: string;
+  tls: boolean;
+}
+export interface Connection {
+  id: string;
+  profile: Profile;
+  remembered: boolean;
+}
+export interface Result {
+  columns: string[];
+  rows: (string | null)[][];
+  more?: boolean;
+  message?: string;
+}
+export const names: Record<string, string> = {
+  local: "本地环境",
+  dev: "测试环境",
+  prod: "生产环境",
+};
+export const emptyProfile = (kind: Kind): Profile => ({
+  kind,
+  name: "",
+  host: "127.0.0.1",
+  port: engines[kind][1],
+  database: engines[kind][2],
+  server: "",
+  username: "",
+  env: "dev",
+  tls: false,
+});
+export function api<T>(command: string, args?: Record<string, unknown>) {
+  if (!desktop)
+    return Promise.reject(new Error("请在 DataHub 桌面端连接外部数据库"));
+  return invoke<T>(command, args);
+}
+export const demo: Connection = {
+  id: "demo",
+  profile: {
+    ...emptyProfile("mysql"),
+    name: "零售示例",
+    env: "local",
+    database: "retail",
+    host: "",
+    port: 0,
+  },
+  remembered: false,
+};
+export function typeOf(c: Connection) {
+  return c.id === "demo" ? "sqlite" : c.profile.kind;
+}
+export function titleOf(c: Connection) {
+  return c.id === "demo" ? "SQLite" : engines[c.profile.kind][0];
+}
+export function exportCsv(r: Result) {
+  const cell = (s: string | null) =>
+    '"' +
+    (s ?? "").replace(/^[\s]*[=+@-]/, (m) => "'" + m).replaceAll('"', '""') +
+    '"';
+  const content =
+    "\uFEFF" +
+    [r.columns, ...r.rows].map((row) => row.map(cell).join(",")).join("\r\n");
+  if (desktop) return api<boolean>("export_csv", { content });
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "datahub.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return Promise.resolve(true);
+}

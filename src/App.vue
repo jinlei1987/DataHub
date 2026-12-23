@@ -1,0 +1,315 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
+import {
+  ArrowRightLeft,
+  Trash2,
+  PanelLeft,
+  Plus,
+  History,
+  Sun,
+  Moon,
+  Database,
+  Play,
+  Square,
+  ListFilter,
+  FileCode2,
+  Check,
+  Clock3,
+  ChevronDown,
+  X,
+  ShieldCheck,
+  Table2,
+  Command,
+  ArrowUpRight,
+  CheckCircle2,
+  CircleAlert,
+  Maximize2,
+  Minimize2,
+} from "lucide-vue-next";
+import {
+  ConfigProvider as AConfigProvider,
+  Drawer as ADrawer,
+  theme,
+  Modal as AModal,
+  Select as ASelect,
+} from "ant-design-vue";
+import zhCN from "ant-design-vue/es/locale/zh_CN";
+import { useWorkspace } from "./stores/workspace";
+import { desktop, titleOf, typeOf, names } from "./api/client";
+import DataTransfer from "./modules/DataTransfer.vue";
+import WorkspaceTabs from "./modules/WorkspaceTabs.vue";
+import Connections from "./modules/Connections.vue";
+import RecycleBin from "./modules/RecycleBin.vue";
+import Results from "./modules/Results.vue";
+import SqlEditor from "./components/SqlEditor.vue";
+import icon from "../src-tauri/icons/datahub.svg";
+const ws = useWorkspace(),
+  editor = ref<InstanceType<typeof SqlEditor>>(),
+  side = ref<InstanceType<typeof Connections>>();
+const sidebar = ref(true),
+  historyOpen = ref(false),
+  keys = ref(false),
+  maximize = ref(false),
+  main = ref<HTMLElement>();
+const transfer = ref<InstanceType<typeof DataTransfer>>();
+const bin = ref<InstanceType<typeof RecycleBin>>();
+const engine = computed(() => typeOf(ws.current));
+const sql = computed(() => !["mongo", "redis"].includes(engine.value));
+const width = ref(Number(localStorage.getItem("sidebar-width")) || 248),
+  ratio = ref(Number(localStorage.getItem("editor-height")) || 39);
+const shortcuts = [
+  ["新建连接", "⌘ N"],
+  ["新建查询", "⌘ T"],
+  ["运行查询或选中内容", "⌘ Enter"],
+  ["格式化 SQL", "⇧ ⌘ F"],
+  ["切换侧边栏", "⌘ B"],
+  ["执行历史", "⇧ ⌘ H"],
+  ["关闭当前标签", "⌘ W"],
+  ["关闭全部标签", "⇧ ⌘ W"],
+  ["重新打开关闭的标签", "⇧ ⌘ T"],
+];
+function drag(event: PointerEvent, orientation: string) {
+  const target = event.currentTarget as HTMLElement,
+    box = main.value!.getBoundingClientRect();
+  target.setPointerCapture(event.pointerId);
+  target.onpointermove = (e) => {
+    if (orientation === "vertical") {
+      width.value = Math.max(202, Math.min(400, e.clientX));
+    } else {
+      ratio.value = Math.max(
+        18,
+        Math.min(72, ((e.clientY - box.top - 85) * 100) / (box.height - 85)),
+      );
+    }
+  };
+  target.onlostpointercapture = () => {
+    target.onpointermove = null;
+    localStorage.setItem("editor-height", String(ratio.value));
+    localStorage.setItem("sidebar-width", String(width.value));
+  };
+}
+function openQuery() {
+  ws.create(ws.current.id);
+}
+const blocked = () =>
+  !!document.querySelector(
+    '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open',
+  );
+function keydown(e: KeyboardEvent) {
+  if (!(e.metaKey || e.ctrlKey) || blocked()) return;
+  const key = e.key.toLowerCase();
+  if (key === "n") side.value?.newConnection();
+  else if (key === "t") e.shiftKey ? ws.reopen() : openQuery();
+  else if (key === "w") ws.close(ws.active, e.shiftKey ? "all" : "current");
+  else if (key === "b") sidebar.value = !sidebar.value;
+  else if (key === "h" && e.shiftKey) historyOpen.value = true;
+  else if (key === "f" && e.shiftKey && sql.value) editor.value?.formatQuery();
+  else if (key === "enter") ws.run(editor.value?.selection());
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+watch(
+  () => ws.dark,
+  (d) => (document.documentElement.dataset.mode = d ? "dark" : "light"),
+  { immediate: true },
+);
+let unlisten: (() => void) | undefined;
+onMounted(async () => {
+  ws.inventory();
+  ws.run();
+  window.addEventListener("keydown", keydown, true);
+  if (desktop) {
+    const { listen } = await import("@tauri-apps/api/event");
+    unlisten = await listen<string>("tab-action", ({ payload }) => {
+      if (blocked()) return;
+      if (payload === "restore") ws.reopen();
+      else ws.close(ws.active, payload === "all" ? "all" : "current");
+    }).catch(() => undefined);
+  }
+});
+onBeforeUnmount(() => {
+  unlisten?.();
+  window.removeEventListener("keydown", keydown, true);
+});
+</script>
+<template>
+  <a-config-provider
+    :locale="zhCN"
+    :theme="{
+      algorithm: ws.dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+      token: { colorPrimary: ws.dark ? '#7796ff' : '#3e62e9', borderRadius: 8 },
+    }"
+  >
+    <div
+      class="shell"
+      :class="{ native: desktop }"
+      :style="{ '--side': width + 'px', '--split': ratio + '%' }"
+    >
+      <header class="top" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <img :src="icon" draggable="false" />DataHub
+        </div>
+        <button title="切换侧边栏 ⌘ B" @click="sidebar = !sidebar">
+          <PanelLeft />
+        </button>
+        <span class="rule" /><button @click="openQuery">
+          <FileCode2 />新建查询
+        </button>
+        <button @click="transfer?.show()"><ArrowRightLeft />数据传输</button>
+        <div class="spacer" data-tauri-drag-region />
+        <button @click="bin?.show()"><Trash2 />回收站</button
+        ><button @click="historyOpen = true"><History />历史记录</button
+        ><button title="快捷键" @click="keys = true"><Command /></button>
+        <button :title="ws.dark ? '浅色模式' : '深色模式'" @click="ws.theme">
+          <component :is="ws.dark ? Sun : Moon" />
+        </button>
+        <span class="rule" /><button
+          class="primary"
+          @click="side?.newConnection()"
+        >
+          <Plus />新建连接
+        </button>
+      </header>
+      <div class="body">
+        <Connections v-show="sidebar" ref="side" />
+        <div
+          v-show="sidebar"
+          class="divider y"
+          @pointerdown="drag($event, 'vertical')"
+        />
+        <main ref="main">
+          <WorkspaceTabs />
+          <template v-if="ws.tab">
+            <section class="toolbar">
+              <button
+                class="play"
+                @click="ws.run(editor?.selection())"
+                :disabled="!!ws.tab.running"
+              >
+                <Play fill="currentColor" />运行<kbd>⌘ ↵</kbd>
+              </button>
+              <button
+                title="停止查询"
+                @click="ws.cancel()"
+                :disabled="!ws.tab.running"
+              >
+                <Square fill="currentColor" />
+              </button>
+              <span class="rule" />
+              <button
+                v-if="sql"
+                title="格式化 SQL"
+                @click="editor?.formatQuery()"
+              >
+                <ListFilter />格式化
+              </button>
+              <span class="spacer" />
+              <span class="muted" v-if="!sql">{{
+                engine === "redis"
+                  ? "SCAN 模式或 DEL 键名"
+                  : "首行集合名，后续为 JSON 条件"
+              }}</span>
+              <Database class="database" />
+              <a-select
+                class="picker"
+                :value="ws.tab.id"
+                :bordered="false"
+                :dropdown-match-select-width="false"
+                @change="(id) => ws.create(String(id))"
+                :options="
+                  ws.connections
+                    .filter((c) => ws.catalogs[c.id])
+                    .map((c) => ({
+                      value: c.id,
+                      label:
+                        c.profile.name +
+                        ' / ' +
+                        (c.profile.database || titleOf(c)),
+                    }))
+                "
+              />
+              <span class="read"
+                ><ShieldCheck />{{
+                  engine === "redis" && ws.current.profile.env !== "prod"
+                    ? "删除保护"
+                    : "只读预览"
+                }}</span
+              ><span class="rule" />
+              <button title="切换编辑器最大化" @click="maximize = !maximize">
+                <component :is="maximize ? Minimize2 : Maximize2" />
+              </button>
+            </section>
+            <section class="region" :class="{ maximize }">
+              <SqlEditor ref="editor" />
+              <div
+                v-show="!maximize"
+                class="divider x"
+                @pointerdown="drag($event, 'horizontal')"
+              >
+                <i />
+              </div>
+              <Results v-show="!maximize" />
+            </section>
+          </template>
+        </main>
+      </div>
+      <footer class="status">
+        <i /><b>{{ ws.current.profile.name }}</b
+        ><span
+          >{{ titleOf(ws.current) }} ·
+          {{
+            ws.current.id === "demo"
+              ? "本地内存"
+              : names[ws.current.profile.env]
+          }}</span
+        >
+        <div class="spacer" />
+        <template v-if="ws.tab">
+          <span v-if="ws.tab.running">正在查询</span
+          ><span
+            v-else-if="ws.tab.ms"
+            :class="ws.tab.error ? 'failure' : 'success'"
+            ><component :is="ws.tab.error ? CircleAlert : CheckCircle2" />{{
+              ws.tab.error ? "查询失败" : "执行成功"
+            }}</span
+          >
+          <span v-if="ws.tab.ms"><Clock3 />{{ ws.tab.ms }} ms</span>
+          <span class="rule" />行 {{ editor?.cursor.lineNumber || 1 }}，列
+          {{ editor?.cursor.column || 1 }} <span>UTF-8</span
+          ><span>{{ sql ? "SQL" : engine === "redis" ? "SCAN" : "JSON" }}</span>
+        </template>
+      </footer>
+    </div>
+    <a-drawer
+      title="执行历史"
+      :open="historyOpen"
+      @close="historyOpen = false"
+      width="420"
+      ><p class="muted">仅保留当前会话最近 50 条，点击可在新标签页打开。</p>
+      <p v-if="!ws.history.length">暂无历史记录</p>
+      <button
+        v-for="(h, i) in ws.history"
+        :key="i"
+        class="history"
+        @click="
+          ws.create(h.id, undefined, h.text);
+          historyOpen = false;
+        "
+      >
+        <span :class="h.ok ? 'success' : 'failure'"
+          >{{ ws.connections.find((c) => c.id === h.id)?.profile.name }} ·
+          {{ h.time }} · {{ h.ms }} ms <ArrowUpRight
+        /></span>
+        <code>{{ h.text }}</code>
+      </button>
+    </a-drawer>
+    <a-modal v-model:open="keys" title="键盘快捷键" :footer="null"
+      ><div class="shortcut" v-for="s in shortcuts" :key="s[0]">
+        {{ s[0] }}<kbd>{{ s[1] }}</kbd>
+      </div></a-modal
+    >
+    <DataTransfer ref="transfer" />
+    <RecycleBin ref="bin" />
+  </a-config-provider>
+</template>

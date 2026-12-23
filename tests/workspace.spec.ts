@@ -1,0 +1,121 @@
+import { test, expect } from "@playwright/test";
+test("示例库和工作区", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => {
+    console.error(e.message);
+    errors.push(e.message);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error") console.error(msg.text().slice(0, 160));
+  });
+  await page.goto("/");
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: ".test-results/main.png" });
+  await expect(page.locator(".pages")).toContainText("共 96 行");
+  await page.getByTitle("下一页").click();
+  await expect(page.locator(".pages")).toContainText("第 51");
+  await page.getByPlaceholder("筛选结果").fill("青禾");
+  await expect(page.locator(".pages")).toContainText("共 12 行");
+  const dl = page.waitForEvent("download");
+  await page.getByTitle("导出 CSV").click();
+  expect((await dl).suggestedFilename()).toContain(".csv");
+  await page.locator(".objects button").filter({ hasText: "products" }).click();
+  await expect(page.locator(".pages")).toContainText("共 6 行");
+  await page.getByTitle("深色模式").click();
+  await page.getByTitle("格式化 SQL").click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: ".test-results/dark.png" });
+  await page.locator(".primary").click();
+  await expect(page.locator(".kinds button")).toHaveCount(9);
+  await page.getByText("GBase 8s", { exact: true }).click();
+  await expect(page.getByPlaceholder("GBASEDBTSERVER")).toBeVisible();
+  await page.screenshot({ path: ".test-results/modal.png" });
+  expect(errors).toEqual([]);
+});
+test("危险 SQL 只展示拦截提示", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".pages")).toContainText("共 96 行");
+  await page.locator(".monaco-editor .view-lines").first().click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("DROP TABLE orders;");
+  await page.locator(".play").click();
+  await expect(page.getByText("已拦截危险操作")).toBeVisible();
+  await expect(page.locator("input[type=password]:visible")).toHaveCount(0);
+  await page.getByText("知道了").click();
+  await page.getByText("回收站", { exact: true }).click();
+  await expect(page.getByText("回收站为空")).toBeVisible();
+});
+test("Redis 删除要求密码，恢复和永久清除只确认", async ({ page }) => {
+  await page.addInitScript(() => {
+    const profile = {
+      id: "guard",
+      profile: {
+        kind: "redis",
+        database: "0",
+        name: "隔离测试",
+        host: "127.0.0.1",
+        port: 26389,
+        username: "",
+        env: "dev",
+      },
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          if (cmd === "inventory")
+            return { profiles: [profile], drivers: ["redis"] };
+          if (cmd === "execute")
+            return args.action === "catalog"
+              ? { objects: ["test-key"], version: "Redis" }
+              : { columns: ["Key"], rows: [["test-key"]] };
+          if (
+            cmd === "guarded_delete" &&
+            args.password === "test" &&
+            args.name === "test-key"
+          )
+            return;
+          if (cmd === "recycle_items")
+            return [
+              {
+                label: "test-key",
+                id: "item",
+                owner: "guard",
+                pending: false,
+                created: 1,
+                expires: 604801,
+              },
+            ];
+          if (cmd === "resolve_copy" && !("password" in args)) return;
+          throw Error("非法请求");
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByTitle("隔离测试").click();
+  await page.locator(".play").click();
+  await page.getByText("删除", { exact: true }).first().click();
+  const button = page.getByRole("button", { name: "验证密码并删除" });
+  await expect(button).toBeDisabled();
+  await page.locator(".ant-modal .ant-btn-default").click();
+  await page.locator(".monaco-editor .view-lines").first().click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("DEL test-key");
+  await page.locator(".play").click();
+  await expect(button).toBeDisabled();
+  await page.getByPlaceholder("请输入当前连接的数据库密码").fill("test");
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: ".test-results/guard.png" });
+  await button.click();
+  await expect(page.getByText("已移入回收站，保留 7 天")).toBeVisible();
+  await page.getByText("回收站", { exact: true }).click();
+  for (const op of ["恢复", "永久清除"]) {
+    await page.locator(".bin-item button").filter({ hasText: op }).click();
+    await expect(page.locator("input[type=password]:visible")).toHaveCount(0);
+    await page.getByRole("button", { name: "确认" + op }).click();
+    await expect(
+      page.getByText(op === "恢复" ? "已恢复到原数据库" : "已永久清除副本"),
+    ).toBeVisible();
+  }
+});

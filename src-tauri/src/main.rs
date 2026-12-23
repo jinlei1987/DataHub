@@ -1,0 +1,272 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod adapters;
+mod bin_store;
+mod model;
+mod recycle;
+mod repository;
+mod service;
+mod tab_menu;
+mod transfer;
+mod vault;
+
+use model::{Profile, JDBC};
+use repository::Repository;
+use serde_json::{json, Value};
+use service::Service;
+use tauri::{Manager, State};
+
+#[tauri::command]
+fn inventory(service: State<Service>) -> Result<Value, String> {
+    let drivers: Vec<_> = JDBC
+        .into_iter()
+        .filter(|k| service.root.join("drivers").join(k).is_dir())
+        .chain(["redis", "mongo"])
+        .collect();
+    Ok(json!({"profiles":service.db.list()?,"drivers":drivers}))
+}
+#[tauri::command]
+async fn test_connection(
+    profile: Profile,
+    password: String,
+    service: State<'_, Service>,
+) -> Result<Value, String> {
+    service.run(&profile, &password, "test", "").await
+}
+#[tauri::command]
+async fn save_connection(
+    profile: Profile,
+    password: String,
+    remember: bool,
+    service: State<'_, Service>,
+) -> Result<String, String> {
+    service.run(&profile, &password, "test", "").await?;
+    let id = service
+        .db
+        .insert(&profile, remember.then_some(password.as_str()))?;
+    service
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(id.clone(), password);
+    Ok(id)
+}
+#[tauri::command]
+async fn unlock(id: String, password: String, service: State<'_, Service>) -> Result<(), String> {
+    let (profile, _) = service.db.get(&id)?;
+    service.run(&profile, &password, "test", "").await?;
+    service.sessions.lock().unwrap().insert(id, password);
+    Ok(())
+}
+#[tauri::command]
+fn disconnect(id: String, remove: bool, service: State<Service>) -> Result<(), String> {
+    let _guard = service
+        .bin
+        .lock
+        .try_lock()
+        .map_err(|_| "回收操作中，请稍后重试")?;
+    let mut plan = service
+        .transfer
+        .try_lock()
+        .map_err(|_| "数据传输中，暂时无法断开连接")?;
+    if plan.as_ref().is_some_and(|p| p.uses(&id)) {
+        *plan = None;
+    }
+    if remove && service.db.has_copies(&id)? {
+        return Err("请先处理该连接的回收副本".into());
+    }
+    if remove {
+        service.db.remove(&id)?;
+    }
+    service.sessions.lock().unwrap().remove(&id);
+    Ok(())
+}
+#[tauri::command]
+async fn execute(
+    id: String,
+    request_id: String,
+    action: String,
+    text: String,
+    service: State<'_, Service>,
+) -> Result<Value, String> {
+    if uuid::Uuid::parse_str(&request_id).is_err()
+        || !matches!(action.as_str(), "catalog" | "query")
+    {
+        return Err("请求参数无效".into());
+    }
+    service.execute(&id, &request_id, &action, &text).await
+}
+#[tauri::command]
+fn cancel(request_id: String, service: State<Service>) {
+    if let Some(tx) = service.running.lock().unwrap().remove(&request_id) {
+        let _ = tx.send(());
+    }
+}
+#[tauri::command]
+async fn export_csv(content: String) -> Result<bool, String> {
+    if content.len() > 12_000_000 {
+        return Err("文件超出预览导出上限".into());
+    }
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("CSV", &["csv"])
+        .set_file_name("datahub.csv")
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    if !file
+        .path()
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+    {
+        return Err("请使用 CSV 文件名".into());
+    }
+    file.write(content.as_bytes())
+        .await
+        .map_err(|_| "无法写入文件")?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn guarded_delete(
+    id: String,
+    name: String,
+    password: String,
+    service: State<'_, Service>,
+) -> Result<(), String> {
+    let connection = uuid::Uuid::parse_str(&id).map_err(|_| "连接无效")?;
+    let result = recycle::bounded(service.guarded_delete(&id, &name, &password)).await;
+    audit("redis_delete", connection, result.is_ok());
+    result
+}
+#[tauri::command]
+async fn recycle_items(service: State<'_, Service>) -> Result<Vec<Value>, String> {
+    service.list_copies()
+}
+#[tauri::command]
+async fn resolve_copy(
+    item: String,
+    restore: bool,
+    service: State<'_, Service>,
+) -> Result<(), String> {
+    let record = uuid::Uuid::parse_str(&item).map_err(|_| "回收记录无效")?;
+    let result = recycle::bounded(service.recover(&item, restore)).await;
+    audit(
+        if restore { "restore" } else { "purge" },
+        record,
+        result.is_ok(),
+    );
+    result
+}
+fn audit(action: &str, target: uuid::Uuid, success: bool) {
+    eprintln!(
+        "[{}] time={} request={} actor=local action={action} target={target} success={success}",
+        if success { "info" } else { "warn" },
+        bin_store::now(),
+        uuid::Uuid::new_v4()
+    );
+}
+#[tauri::command]
+async fn transfer_preview(
+    request: transfer::Request,
+    service: State<'_, Service>,
+) -> Result<Value, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(55), service.preview(request))
+        .await
+        .map_err(|_| "预检超时，未写入数据")?
+}
+#[tauri::command]
+async fn transfer_apply(
+    token: String,
+    password: String,
+    service: State<'_, Service>,
+) -> Result<Value, String> {
+    let id = uuid::Uuid::parse_str(&token).map_err(|_| "无效的传输计划")?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        service.apply(&token, &password),
+    )
+    .await
+    .unwrap_or_else(|_| Err("提交状态未知，请检查目标表，不要直接重试".into()));
+    audit("transfer", id, result.is_ok());
+    result
+}
+#[tauri::command]
+async fn transfer_discard(token: String, service: State<'_, Service>) -> Result<(), String> {
+    let mut plan = service.transfer.lock().await;
+    if plan.as_ref().is_some_and(|p| p.token == token) {
+        *plan = None;
+    }
+    Ok(())
+}
+fn main() {
+    tauri::Builder::default()
+        .menu(tab_menu::build)
+        .on_menu_event(tab_menu::handle)
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            // 防止另一个进程在删除尚未提交时清除待核实副本。
+            let lease = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("workspace.lock"))?;
+            lease
+                .try_lock()
+                .map_err(|_| std::io::Error::other("工作区已被使用，请先退出另一实例"))?;
+            app.manage(lease);
+            let db = Repository(dir.join("workspace.sqlite"));
+            db.init()?;
+            db.init_bin().map_err(std::io::Error::other)?;
+            app.manage(Service {
+                transfer: Default::default(),
+                bin: Default::default(),
+                root: app.path().resource_dir()?.join("resources"),
+                db,
+                sessions: Default::default(),
+                running: Default::default(),
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let state = handle.state::<Service>();
+                    if let Ok(mut plan) = state.transfer.try_lock() {
+                        if plan.as_ref().is_some_and(transfer::Plan::expired) {
+                            *plan = None;
+                        }
+                    }
+                    let _guard = state.bin.lock.lock().await;
+                    if state.db.expire(bin_store::now()).is_err() {
+                        eprintln!(
+                            "[error] request={} actor=local action=expire failed",
+                            uuid::Uuid::new_v4()
+                        )
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            transfer_preview,
+            transfer_apply,
+            transfer_discard,
+            guarded_delete,
+            recycle_items,
+            resolve_copy,
+            export_csv,
+            inventory,
+            test_connection,
+            save_connection,
+            unlock,
+            disconnect,
+            execute,
+            cancel
+        ])
+        .run(tauri::generate_context!())
+        .expect("DataHub 启动失败");
+}
+
+#[cfg(test)]
+mod tests;

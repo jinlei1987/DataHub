@@ -1,0 +1,425 @@
+<script setup lang="ts">
+import { mask } from "../api/privacy";
+import { computed, ref, watch } from "vue";
+import {
+  Database,
+  Table2,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
+  Plus,
+  Search,
+  Unplug,
+  Trash2,
+  FolderOpen,
+  Bookmark,
+  FileCode2,
+  Layers3,
+  KeyRound,
+  FileJson2,
+  Loader2,
+  CopyPlus,
+  Eye,
+} from "lucide-vue-next";
+import {
+  Input as AInput,
+  Modal as AModal,
+  InputPassword as AInputPassword,
+  InputNumber as AInputNumber,
+  Select as ASelect,
+  Checkbox as ACheckbox,
+  Button as AButton,
+  message,
+} from "ant-design-vue";
+import { useWorkspace } from "../stores/workspace";
+import {
+  api,
+  desktop,
+  engines,
+  names,
+  titleOf,
+  typeOf,
+  emptyProfile,
+  type Kind,
+  type Connection,
+} from "../api/client";
+import { examples } from "../api/demo";
+const ws = useWorkspace();
+const search = ref(""),
+  open = ref(false),
+  pending = ref(false),
+  pass = ref(""),
+  remember = ref(false),
+  hint = ref(""),
+  good = ref(false);
+const collapsed = ref<string[]>([]),
+  form = ref(emptyProfile("mysql"));
+const kinds = Object.keys(engines) as Kind[];
+const groups = computed(() =>
+  Object.entries(names)
+    .map(([id, label]) => ({
+      id,
+      label,
+      items: ws.connections.filter(
+        (c) =>
+          c.profile.env === id &&
+          (matches(c.profile.name) || objects(c).length),
+      ),
+    }))
+    .filter((g) => g.items.length),
+);
+const available = computed(() => ws.drivers.includes(form.value.kind));
+const matches = (value: string) =>
+  value.toLowerCase().includes(search.value.toLowerCase().trim());
+const objects = (c: Connection) =>
+  (ws.catalogs[c.id]?.objects ?? []).filter(
+    (name) => matches(c.profile.name) || matches(name),
+  );
+const expanded = (key: string) =>
+  !!search.value || !collapsed.value.includes(key);
+function toggle(key: string) {
+  collapsed.value = expanded(key)
+    ? [...collapsed.value, key]
+    : collapsed.value.filter((k) => k !== key);
+}
+async function refresh() {
+  await ws.inventory();
+  for (const c of ws.saved) if (ws.catalogs[c.id]) void ws.connect(c);
+  if (!ws.saved.length) message.success("本地对象已刷新");
+}
+function newConnection(copy?: Connection) {
+  form.value = copy
+    ? { ...copy.profile, name: copy.profile.name + " 副本" }
+    : emptyProfile("mysql");
+  pass.value = "";
+  remember.value = false;
+  hint.value = "";
+  open.value = true;
+}
+function choose(kind: Kind) {
+  form.value = { ...emptyProfile(kind), env: form.value.env };
+  pass.value = "";
+  hint.value = "";
+}
+async function save(test = false) {
+  if (!form.value.name.trim())
+    form.value.name = engines[form.value.kind][0] + " · " + form.value.host;
+  pending.value = true;
+  hint.value = "";
+  try {
+    const args = {
+      profile: form.value,
+      password: pass.value,
+      remember: remember.value,
+    };
+    if (test) {
+      const r = await api<{ version: string }>("test_connection", args);
+      good.value = true;
+      hint.value = "连接成功 · " + r.version;
+      return;
+    }
+    const id = await api<string>("save_connection", args);
+    await ws.inventory();
+    open.value = false;
+    pass.value = "";
+    search.value = "";
+    const c = ws.saved.find((v) => v.id === id);
+    if (c) await ws.connect(c, true);
+  } catch (e) {
+    good.value = false;
+    hint.value = String(e);
+  } finally {
+    pending.value = false;
+  }
+}
+function remove(c: Connection) {
+  ws.disconnect(c, true);
+}
+async function unlock() {
+  const c = ws.login;
+  if (!c) return;
+  pending.value = true;
+  try {
+    await api("unlock", { id: c.id, password: pass.value });
+    ws.login = undefined;
+    await ws.connect(c, true);
+  } catch (e) {
+    message.error(String(e));
+  } finally {
+    pending.value = false;
+  }
+}
+function activate(c: Connection) {
+  if (!ws.catalogs[c.id]) {
+    void ws.connect(c, true);
+    return;
+  }
+  toggle(c.id);
+}
+watch(
+  () => ws.login,
+  () => (pass.value = ""),
+);
+watch(open, (v) => {
+  if (!v) pass.value = "";
+});
+defineExpose({ newConnection });
+</script>
+<template>
+  <aside class="sidebar">
+    <div class="side-heading">
+      <strong>数据库</strong><span class="spacer" /><button
+        title="刷新对象"
+        @click="refresh"
+      >
+        <RefreshCw /></button
+      ><button title="新建连接" @click="newConnection()"><Plus /></button>
+    </div>
+    <div class="search">
+      <Search /><input
+        placeholder="搜索连接或对象"
+        aria-label="搜索连接或对象"
+        v-model="search"
+        type="search"
+      />
+    </div>
+    <div class="tree">
+      <div v-for="g in groups" :key="g.id">
+        <button class="group" @click="toggle(g.id)">
+          <component :is="expanded(g.id) ? ChevronDown : ChevronRight" />{{
+            g.label
+          }}<span class="spacer" />{{ g.items.length }}
+        </button>
+        <div v-if="expanded(g.id)" v-for="c in g.items" :key="c.id">
+          <div class="node">
+            <button
+              class="node-name"
+              @click="activate(c)"
+              :title="c.profile.name"
+            >
+              <component
+                class="arrow"
+                :is="
+                  ws.catalogs[c.id] && expanded(c.id)
+                    ? ChevronDown
+                    : ChevronRight
+                "
+              />
+              <span class="db-icon"
+                ><Database /><i v-if="ws.catalogs[c.id]"
+              /></span>
+              <b>{{ c.profile.name }}</b><small>{{ titleOf(c) }}</small>
+            </button>
+            <Loader2 class="spin" v-if="ws.busy(c.id)" />
+            <div v-if="c.id !== 'demo'" class="node-tools">
+              <button title="复制连接" @click="newConnection(c)">
+                <CopyPlus />
+              </button>
+              <button
+                v-if="ws.catalogs[c.id]"
+                title="断开连接"
+                @click="ws.disconnect(c)"
+              >
+                <Unplug />
+              </button>
+              <button title="移除连接" @click="remove(c)"><Trash2 /></button>
+            </div>
+          </div>
+          <div v-if="ws.catalogs[c.id] && expanded(c.id)">
+            <button class="branch" @click="toggle(c.id + '-tables')">
+              <component
+                class="arrow"
+                :is="expanded(c.id + '-tables') ? ChevronDown : ChevronRight"
+              /><FolderOpen />{{
+                typeOf(c) === "mongo"
+                  ? "集合"
+                  : typeOf(c) === "redis"
+                    ? "键空间"
+                    : "表与视图"
+              }}
+              <small>{{ objects(c).length }}</small>
+            </button>
+            <div v-if="expanded(c.id + '-tables')" class="objects">
+              <button
+                v-for="o in objects(c)"
+                :key="o"
+                :title="'预览 ' + mask(o)"
+                :class="{
+                  chosen:
+                    ws.tab?.id === c.id &&
+                    (o === ws.tab.name ||
+                      (c.id === 'demo' &&
+                        ws.tab.name === '订单明细' &&
+                        o === 'orders')),
+                }"
+                @click="ws.preview(c, o)"
+              >
+                <component
+                  :is="
+                    typeOf(c) === 'redis'
+                      ? KeyRound
+                      : typeOf(c) === 'mongo'
+                        ? FileJson2
+                        : c.id === 'demo' &&
+                            ['order_items', 'shipments'].includes(o)
+                          ? Eye
+                          : Table2
+                  "
+                /><span>{{ mask(o) }}</span>
+              </button>
+              <p v-if="!objects(c).length">暂无可见对象</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p v-if="!groups.length">没有匹配的对象</p>
+      <button class="group samples" @click="toggle('examples')">
+        <component
+          :is="expanded('examples') ? ChevronDown : ChevronRight"
+        />示例查询
+      </button>
+      <template v-if="expanded('examples')"
+        ><button
+          class="sample"
+          v-for="e in examples.filter((x) => matches(x.name))"
+          :key="e.name"
+          @click="
+            ws.create('demo', e.name, e.sql);
+            ws.run();
+          "
+        >
+          <FileCode2 />{{ e.name }}
+        </button></template
+      >
+    </div>
+    <button class="add" @click="newConnection()">
+      <Plus />新建连接 <kbd>⌘ N</kbd>
+    </button>
+  </aside>
+  <a-modal
+    v-model:open="open"
+    title="新建连接"
+    width="620px"
+    :footer="null"
+    :mask-closable="false"
+    :closable="!pending"
+  >
+    <div class="kinds">
+      <button
+        v-for="k in kinds"
+        :key="k"
+        :class="{ chosen: form.kind === k }"
+        @click="choose(k)"
+        :disabled="pending"
+      >
+        <component
+          :is="k === 'redis' ? Layers3 : k === 'mongo' ? FileJson2 : Database"
+        />{{ engines[k][0] }}
+      </button>
+    </div>
+    <div class="fields">
+      <label
+        >连接名称<a-input
+          v-model:value="form.name"
+          :placeholder="engines[form.kind][0] + ' · ' + form.host"
+          :maxlength="60"
+      /></label>
+      <label
+        >环境<a-select
+          v-model:value="form.env"
+          :options="
+            Object.entries(names).map(([value, label]) => ({ label, value }))
+          "
+      /></label>
+      <label
+        >主机<a-input v-model:value="form.host" autocomplete="off"
+      /></label>
+      <label
+        >端口<a-input-number
+          v-model:value="form.port"
+          :min="1"
+          :max="65535"
+          :precision="0"
+      /></label>
+      <label
+        >{{
+          form.kind === "dm"
+            ? "模式（可选）"
+            : form.kind === "redis"
+              ? "数据库编号"
+              : "数据库"
+        }}<a-input v-model:value="form.database"
+      /></label>
+      <label v-if="['mongo', 'gbase8s'].includes(form.kind)"
+        >{{ form.kind === "mongo" ? "认证库" : "实例名"
+        }}<a-input
+          v-model:value="form.server"
+          :placeholder="form.kind === 'mongo' ? 'admin' : 'GBASEDBTSERVER'"
+      /></label>
+      <label
+        >用户名<a-input v-model:value="form.username" autocomplete="off"
+      /></label>
+      <label
+        >密码<a-input-password
+          v-model:value="pass"
+          autocomplete="new-password"
+          :visibility-toggle="false"
+      /></label>
+    </div>
+    <div class="security">
+      <a-checkbox v-model:checked="remember">保存到 macOS 钥匙串</a-checkbox
+      ><a-checkbox
+        v-if="['mysql', 'postgres', 'mongo', 'redis'].includes(form.kind)"
+        v-model:checked="form.tls"
+        >强制 TLS 并验证证书</a-checkbox
+      >
+    </div>
+    <div
+      class="note"
+      :class="{ failure: hint && !good, success: hint && good }"
+    >
+      {{
+        !desktop
+          ? "浏览器预览仅支持示例库，请使用桌面 App 连接。"
+          : !available
+            ? "未安装厂商 JDBC 驱动，请在本地构建时指定 " +
+              form.kind.toUpperCase() +
+              "_JDBC_JAR。"
+            : hint ||
+              (form.env === "prod"
+                ? "生产环境仅浏览。"
+                : "建议使用专用只读账号。保存前会先验证连接。")
+      }}
+    </div>
+    <div class="actions">
+      <a-button :disabled="!available || pending" @click="save(true)"
+        >测试连接</a-button
+      ><span class="spacer" /><a-button
+        @click="open = false"
+        :disabled="pending"
+        >取消</a-button
+      ><a-button
+        type="primary"
+        :disabled="!available"
+        :loading="pending"
+        @click="save()"
+        >保存并连接</a-button
+      >
+    </div>
+  </a-modal>
+  <a-modal
+    :open="!!ws.login"
+    title="重新连接"
+    ok-text="连接"
+    cancel-text="取消"
+    :confirm-loading="pending"
+    @cancel="ws.login = undefined"
+    @ok="unlock"
+    ><p>{{ ws.login?.profile.name }}</p>
+    <a-input-password
+      v-model:value="pass"
+      placeholder="连接密码"
+      @press-enter="unlock"
+      :visibility-toggle="false"
+  /></a-modal>
+</template>

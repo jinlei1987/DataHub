@@ -1,0 +1,220 @@
+use crate::model::Profile;
+use futures_util::TryStreamExt;
+use mongodb::{
+    bson::{doc, Document},
+    options::{ClientOptions, Credential, Tls, TlsOptions},
+};
+use serde_json::{json, Value};
+use std::{path::Path, process::Stdio};
+use tokio::{io::AsyncWriteExt, process::Command};
+type Result<T> = std::result::Result<T, String>;
+
+pub async fn jdbc(
+    dir: &Path,
+    p: &Profile,
+    password: &str,
+    action: &str,
+    text: &str,
+) -> Result<Value> {
+    jdbc_payload(dir, p, password, action, json!({"text":text})).await
+}
+pub async fn jdbc_payload(
+    dir: &Path,
+    p: &Profile,
+    password: &str,
+    action: &str,
+    mut payload: Value,
+) -> Result<Value> {
+    let driver = dir.join("drivers").join(&p.kind);
+    if !driver.is_dir() {
+        return Err("本机未安装此 JDBC 驱动，请配置对应厂商驱动后重新构建".into());
+    }
+    let mut proc = Command::new(dir.join("runtime/bin/java"))
+        .args([
+            "-Xmx192m",
+            "-Djava.awt.headless=true",
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+        ])
+        .arg(format!(
+            "{}/*:{}/*",
+            dir.join("lib").display(),
+            driver.display()
+        ))
+        .arg("dev.datahub.jdbc.Bridge")
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "未能启动内置 Java 服务")?;
+    payload["profile"] = json!(p);
+    payload["password"] = json!(password);
+    payload["action"] = json!(action);
+    let mut input = proc.stdin.take().ok_or("JDBC 服务不可用")?;
+    input
+        .write_all(payload.to_string().as_bytes())
+        .await
+        .map_err(|_| "无法发送 JDBC 请求")?;
+    drop(input);
+    let out = proc
+        .wait_with_output()
+        .await
+        .map_err(|_| "JDBC 服务异常退出")?;
+    let value: Value = serde_json::from_slice(&out.stdout).map_err(|_| "JDBC 响应无效")?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(error.into());
+    }
+    Ok(value)
+}
+
+pub async fn redis_request(p: &Profile, password: &str, action: &str, text: &str) -> Result<Value> {
+    let mut conn = redis_connection(p, password).await?;
+    let fail = "Redis 操作失败，请检查命令权限";
+    if action == "test" {
+        redis::cmd("PING")
+            .query_async::<String>(&mut conn)
+            .await
+            .map_err(|_| fail)?;
+        return Ok(json!({"version":"Redis"}));
+    }
+    let pattern = if text.is_empty() { "*" } else { text };
+    let (mut cursor, mut keys) = (0u64, Vec::<String>::new());
+    for _ in 0..8 {
+        let (next, batch): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pattern)
+            .arg("COUNT")
+            .arg(80)
+            .query_async(&mut conn)
+            .await
+            .map_err(|_| fail)?;
+        cursor = next;
+        keys.extend(batch.iter().map(|k| String::from_utf8_lossy(k).to_string()));
+        if cursor == 0 || keys.len() >= 500 {
+            break;
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    let more = cursor != 0 || keys.len() > 500;
+    keys.truncate(500);
+    if action == "catalog" {
+        return Ok(json!({"version":"Redis","objects":keys}));
+    }
+    Ok(
+        json!({"columns":["Key"],"rows":keys.into_iter().map(|k|vec![k]).collect::<Vec<_>>(),"more":more}),
+    )
+}
+
+pub async fn mongo_request(p: &Profile, password: &str, action: &str, text: &str) -> Result<Value> {
+    let mut options = ClientOptions::parse(format!("mongodb://{}:{}", p.host, p.port))
+        .await
+        .map_err(|_| "MongoDB 地址无效")?;
+    options.direct_connection = Some(true);
+    options.server_selection_timeout = Some(std::time::Duration::from_secs(5));
+    if p.tls {
+        options.tls = Some(Tls::Enabled(TlsOptions::default()))
+    }
+    if !p.username.is_empty() {
+        options.credential = Some(
+            Credential::builder()
+                .username(p.username.clone())
+                .password(password.to_owned())
+                .source(if p.server.is_empty() {
+                    "admin".into()
+                } else {
+                    p.server.clone()
+                })
+                .build(),
+        );
+    }
+    let client = mongodb::Client::with_options(options).map_err(|_| "MongoDB 参数无效")?;
+    let db = client.database(&p.database);
+    let fail = "MongoDB 请求失败，请检查地址、认证库和访问权限";
+    if action == "test" {
+        db.run_command(doc! {"ping":1}).await.map_err(|_| fail)?;
+        return Ok(json!({"version":"MongoDB"}));
+    }
+    if action == "catalog" {
+        let names = db.list_collection_names().await.map_err(|_| fail)?;
+        return Ok(json!({"objects":names,"version":"MongoDB"}));
+    }
+    let (name, filter) = text.trim().split_once('\n').unwrap_or((text.trim(), "{}"));
+    if name.is_empty() || name.contains('\0') {
+        return Err("第一行请输入集合名，其余行填写 JSON 条件".into());
+    }
+    let filter: Document = serde_json::from_str(filter).map_err(|_| "筛选条件必须是 JSON 对象")?;
+    if !safe_filter(&mongodb::bson::Bson::Document(filter.clone())) {
+        return Err("禁止执行脚本和写入操作".into());
+    }
+    let mut cursor = db
+        .collection::<Document>(name)
+        .find(filter)
+        .limit(101)
+        .batch_size(20)
+        .await
+        .map_err(|_| fail)?;
+    let mut rows = vec![];
+    let mut size = 0;
+    let mut more = false;
+    while let Some(mut row) = cursor.try_next().await.map_err(|_| fail)? {
+        if rows.len() == 100 {
+            more = true;
+            break;
+        }
+        let id = row.remove("_id").map(|i| i.to_string()).unwrap_or_default();
+        let data = serde_json::to_string(&row).map_err(|_| "文档格式错误")?;
+        size += data.len();
+        if size > 2_000_000 {
+            return Err("文档体积过大，请缩小范围".into());
+        }
+        rows.push(vec![id, data]);
+    }
+    Ok(json!({"columns":["_id","文档"],"rows":rows,"more":more}))
+}
+
+pub async fn redis_connection(
+    p: &Profile,
+    password: &str,
+) -> Result<redis::aio::MultiplexedConnection> {
+    let mut url = url::Url::parse(&format!(
+        "{}://{}:{}/{}",
+        if p.tls { "rediss" } else { "redis" },
+        p.host,
+        p.port,
+        p.database
+    ))
+    .map_err(|_| "Redis 地址无效")?;
+    if !p.username.is_empty() {
+        url.set_username(&p.username).map_err(|_| "用户名无效")?;
+    }
+    if !password.is_empty() {
+        url.set_password(Some(password)).map_err(|_| "密码不可用")?;
+    }
+    let client = redis::Client::open(url.as_str()).map_err(|_| "Redis 参数无效")?;
+    let conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|_| "Redis 连接失败，请检查地址、数据库和认证信息")?;
+    Ok(conn)
+}
+
+fn safe_filter(value: &mongodb::bson::Bson) -> bool {
+    use mongodb::bson::Bson;
+    match value {
+        Bson::Document(doc) => doc.iter().all(|(k, v)| {
+            !matches!(
+                k.as_str(),
+                "$where" | "$function" | "$accumulator" | "$out" | "$merge"
+            ) && safe_filter(v)
+        }),
+        Bson::Array(values) => values.iter().all(safe_filter),
+        Bson::JavaScriptCode(_) | Bson::JavaScriptCodeWithScope(_) => false,
+        _ => true,
+    }
+}

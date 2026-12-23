@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+<defs>
+<linearGradient id="sea" x2=".22" y2="1"><stop stop-color="#8d73ff"/><stop offset=".5" stop-color="#5741d9"/><stop offset="1" stop-color="#302182"/></linearGradient>
+<linearGradient id="body" x2=".1" y2="1"><stop stop-color="#fdffff"/><stop offset=".68" stop-color="#d5f6ff"/><stop offset="1" stop-color="#6ed5ff"/></linearGradient>
+<linearGradient id="fin" x2=".1" y2="1"><stop stop-color="#38ecff"/><stop offset="1" stop-color="#388bff"/></linearGradient>
+</defs>
+<rect x="16" y="16" width="224" height="224" rx="52" fill="url(#sea)"/>
+<path d="M46 151C46 113 67 94 102 94C142 94 151 128 176 130Q189 130 192 116C169 111 161 95 163 77Q185 77 198 92Q205 76 225 74Q226 101 208 113C205 183 152 202 108 201Q49 201 46 151" fill="url(#body)"/>
+<path d="M105 153Q146 148 162 165Q143 199 105 153" fill="url(#fin)"/>
+<circle cx="82" cy="140" r="10" fill="#302879"/><circle cx="85" cy="136" r="3" fill="white"/>
+<path d="M49 160Q68 171 84 162" stroke="#4439ad" stroke-width="7" fill="none" stroke-linecap="round"/>
+<path d="M82 56L100 70L82 83M113 82H130" fill="none" stroke="#71faff" stroke-linecap="round" stroke-linejoin="round" stroke-width="10"/>
+</svg>

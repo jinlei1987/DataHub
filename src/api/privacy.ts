@@ -1,0 +1,37 @@
+import type { Result } from "./client";
+const secret =
+  /password|passwd|passphrase|token|secret|api_?key|private_?key|credential|口令|密码|密钥/i;
+export function mask(text: string) {
+  return text
+    .replace(/(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)/g, "$1********$2")
+    .replace(/(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)/g, "$1****$2");
+}
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [
+        k,
+        secret.test(k) ? "******" : redact(v),
+      ]),
+    );
+  return value;
+}
+// 复制、筛选与导出共用已脱敏的结果，不向表格二次传递原值。
+export function displayResult(result: Result): Result {
+  const rows = result.rows.map((row) =>
+    row.map((v, i) => {
+      if (v === null) return null;
+      if (secret.test(result.columns[i])) return "******";
+      if (/^[\[{]/.test(v) && secret.test(v)) {
+        try {
+          return mask(JSON.stringify(redact(JSON.parse(v))));
+        } catch {
+          return "******";
+        }
+      }
+      return mask(v);
+    }),
+  );
+  return { ...result, rows };
+}
