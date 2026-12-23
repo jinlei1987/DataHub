@@ -28,7 +28,23 @@ export interface Connection {
   profile: Profile;
   remembered: boolean;
 }
+export interface Field {
+  name: string;
+  type: string;
+  base: string;
+  comment: string | null;
+  primary: boolean;
+  nullable: boolean;
+  generated: boolean;
+  editable: boolean;
+}
 export interface Result {
+  comments?: string[];
+  originals?: string[];
+  fields?: Field[];
+  versions?: string[];
+  object?: string;
+  design?: boolean;
   columns: string[];
   rows: (string | null)[][];
   more?: boolean;

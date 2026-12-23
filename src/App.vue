@@ -233,7 +233,11 @@ onBeforeUnmount(() => {
                 ><ShieldCheck />{{
                   engine === "redis" && ws.current.profile.env !== "prod"
                     ? "删除保护"
-                    : "只读预览"
+                    : ws.canDesign &&
+                        ws.tab?.result?.versions &&
+                        ws.tab.result.fields?.some((f) => f.editable)
+                      ? "可编辑"
+                      : "只读预览"
                 }}</span
               ><span class="rule" />
               <button title="切换编辑器最大化" @click="maximize = !maximize">

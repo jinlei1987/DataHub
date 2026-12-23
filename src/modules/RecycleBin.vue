@@ -12,7 +12,15 @@ import { RefreshCw, ShieldCheck, Undo2, Trash2 } from "lucide-vue-next";
 import { api, names, desktop } from "../api/client";
 import { useWorkspace } from "../stores/workspace";
 
+const labels = {
+  cell: "数据修改",
+  rename: "字段改名",
+  comment: "注释修改",
+  add: "新增字段",
+};
 interface Item {
+  kind?: keyof typeof labels;
+  previousFields?: { name: string; type: string }[];
   id: string;
   owner: string;
   label: string;
@@ -158,23 +166,35 @@ async function resolve() {
     ></template>
     <div class="security"><ShieldCheck />本机加密保存 7 天，到期自动清除</div>
     <p class="muted">
-      恢复时保留删除前剩余的有效期，不覆盖同名键。退出期间到期的副本将在下次启动时清除。
+      恢复时核对原行或字段定义。Redis
+      保留剩余有效期，不覆盖同名键。退出期间到期的副本将在下次启动时清除。
     </p>
     <a-empty v-if="!rows.length && !loading" description="回收站为空" />
     <article v-for="item in rows" :key="item.id" class="bin-body bin-item">
-      <strong>{{ item.label }}</strong>
+      <strong
+        >{{ item.kind ? labels[item.kind] : "Redis 键" }} ·
+        {{ item.label }}</strong
+      >
+      <details v-if="item.previousFields">
+        <summary>原字段定义 · 不自动删列</summary>
+        <div v-for="f in item.previousFields" :key="f.name">
+          {{ f.name }} · {{ f.type }}
+        </div>
+      </details>
       <span
         >{{ source(item.owner)?.name }} · DB
         {{ source(item.owner)?.database }}</span
       >
       <span v-if="item.pending" class="failure"
-        >删除结果待核实，请先检查原键。</span
+        >操作结果待核实，请先检查原数据库。</span
       >
       <span class="muted"
         >{{ time(item.created) }} 存入<br />{{ time(item.expires) }} 到期</span
       >
       <div class="actions">
-        <a-button @click="choice = { item, restore: true }"
+        <a-button
+          v-if="item.kind !== 'add'"
+          @click="choice = { item, restore: true }"
           ><Undo2 />恢复</a-button
         >
         <a-button danger @click="choice = { item, restore: false }"
@@ -205,7 +225,9 @@ async function resolve() {
       <p>
         {{
           choice.restore
-            ? "仅在原键不存在时恢复，成功后清除本机副本。"
+            ? choice.item.kind
+              ? "将在核对当前记录或字段定义后恢复。成功后清除本机副本。"
+              : "仅在原键不存在时恢复，成功后清除本机副本。"
             : "只清除本机副本，不影响数据库。此操作无法撤销。"
         }}
       </p>

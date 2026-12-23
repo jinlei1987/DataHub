@@ -1,0 +1,16 @@
+#!/bin/bash
+# 隔离实例中的随机表，不清空任何已有表或数据。
+set -eu
+id="${DATAHUB_RUN_ID:?}"
+[[ "$id" =~ ^r[a-z0-9]{10}$ ]] || exit 2
+docker exec -i dev-transfer-mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 -u transfer_lab transfer_lab' <<SQL
+CREATE TABLE dh_edit_$id (tenant INT, id INT, label VARCHAR(80) COMMENT '商品名称', price DECIMAL(10,2), password VARCHAR(32), PRIMARY KEY (tenant,id)) ENGINE=InnoDB;
+INSERT INTO dh_edit_$id VALUES(1,1,'测试',1.23,NULL),(2,1,NULL,2.34,NULL);
+CREATE TABLE dh_nokey_$id (label VARCHAR(80)) ENGINE=InnoDB;
+SQL
+docker exec -i dev-transfer-pg psql -q -v ON_ERROR_STOP=1 -U transfer_lab -d transfer_lab <<SQL
+CREATE TABLE dh_edit_$id (tenant INT, id INT, label VARCHAR(80), price DECIMAL(10,2), password VARCHAR(32), PRIMARY KEY (tenant,id));
+COMMENT ON COLUMN dh_edit_$id.label IS '商品名称';
+INSERT INTO dh_edit_$id VALUES(1,1,'测试',1.23,NULL),(2,1,NULL,2.34,NULL);
+CREATE TABLE dh_nokey_$id (label VARCHAR(80));
+SQL

@@ -53,7 +53,7 @@ final class Queries {
         return single;
     }
 
-    static Map<String,Object> select(Connection conn, String sql) throws SQLException {
+    static Map<String,Object> select(Connection conn, Target target, String sql) throws SQLException {
         var query = checkedSelect(sql);
         // 驱动只读提示不能替代服务端最小权限账号。每个请求独享连接，查询结束一律回滚。
         conn.setReadOnly(true);
@@ -62,7 +62,7 @@ final class Queries {
             statement.setMaxRows(MAX_ROWS + 1);
             statement.setQueryTimeout(15);
             try (var result = statement.executeQuery()) {
-                var payload = read(result);
+                var payload = read(conn,target,query,result);
                 conn.rollback();
                 return payload;
             }
@@ -74,7 +74,7 @@ final class Queries {
         }
     }
 
-    private static Map<String,Object> read(ResultSet rs) throws SQLException {
+    private static Map<String,Object> read(Connection conn, Target target, String query, ResultSet rs) throws SQLException {
         var meta = rs.getMetaData();
         var columns = new ArrayList<String>();
         var rows = new ArrayList<List<String>>();
@@ -94,6 +94,11 @@ final class Queries {
             }
             rows.add(row);
         }
-        return Map.of("columns", columns, "rows", rows, "more", more);
+        Map<String,Object> out = new HashMap<>();
+        out.put("columns",columns);
+        out.put("rows",rows);
+        out.put("more",more);
+        ColumnInfo.attach(conn,target,query,meta,out,rows);
+        return out;
     }
 }

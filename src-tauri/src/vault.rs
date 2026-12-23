@@ -13,6 +13,8 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<serde_json::Value>,
     pub name: String,
     pub value: Vec<u8>,
     pub ttl: i64,

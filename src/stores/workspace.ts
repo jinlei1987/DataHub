@@ -28,6 +28,7 @@ interface Tab {
   name: string;
   text: string;
   result?: Result;
+  executed?: string;
   error?: string;
   ms: number;
   running?: string;
@@ -96,6 +97,17 @@ export const useWorkspace = defineStore("workspace", () => {
   );
   const history = ref<Log[]>([]);
   const dark = ref(localStorage.getItem("theme") === "dark");
+  const showComments = ref(localStorage.getItem("showComments") !== "false");
+  function toggleComments() {
+    showComments.value = !showComments.value;
+    localStorage.setItem("showComments", String(showComments.value));
+  }
+  const canDesign = computed(
+    () =>
+      !!tab.value?.result?.design &&
+      current.value.profile.env !== "prod" &&
+      tab.value.executed === tab.value.text.trim(),
+  );
   const pane = ref("result");
   const controllers = new Map<string, AbortController>();
   const busy = (id: string) => loading.value.includes(id);
@@ -180,6 +192,7 @@ export const useWorkspace = defineStore("workspace", () => {
               action: "query",
               text,
             });
+      t.executed = text;
       t.result = displayResult(output);
     } catch (e) {
       t.error = String(e);
@@ -340,7 +353,7 @@ export const useWorkspace = defineStore("workspace", () => {
       message.error(String(e));
     }
   }
-  function preview(c: Connection, object: string) {
+  async function preview(c: Connection, object: string, design = false) {
     if (mask(object) !== object) {
       message.warning("对象名称含敏感信息，已限制自动预览");
       return;
@@ -358,10 +371,18 @@ export const useWorkspace = defineStore("workspace", () => {
     if (type === "mongo") sql = object + "\n{}";
     if (type === "redis") sql = object.replace(/[?*\[\]\\]/g, "\\$&");
     create(c.id, object, sql);
-    void run();
+    const target = tab.value;
+    await run();
+    if (design && target && tab.value === target) {
+      if (target.result?.fields) pane.value = "structure";
+      else if (!target.error) message.warning("该对象暂不支持设计表");
+    }
   }
   create("demo", examples[0].name, examples[0].sql);
   return {
+    canDesign,
+    showComments,
+    toggleComments,
     danger,
     requestDelete,
     invalidate,

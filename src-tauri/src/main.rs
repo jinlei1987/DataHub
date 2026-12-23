@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
 mod bin_store;
+mod edit;
 mod model;
 mod recycle;
 mod repository;
@@ -70,6 +71,10 @@ fn disconnect(id: String, remove: bool, service: State<Service>) -> Result<(), S
         .map_err(|_| "数据传输中，暂时无法断开连接")?;
     if plan.as_ref().is_some_and(|p| p.uses(&id)) {
         *plan = None;
+    }
+    let mut edit = service.bin.edit.lock().unwrap();
+    if edit.as_ref().is_some_and(|p| p.id == id) {
+        *edit = None;
     }
     if remove && service.db.has_copies(&id)? {
         return Err("请先处理该连接的回收副本".into());
@@ -199,6 +204,42 @@ async fn transfer_discard(token: String, service: State<'_, Service>) -> Result<
     }
     Ok(())
 }
+#[tauri::command]
+async fn edit_preview(
+    id: String,
+    change: edit::Change,
+    service: State<'_, Service>,
+) -> Result<Value, String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        service.edit_preview(&id, change),
+    )
+    .await
+    .map_err(|_| "预览超时，未写入数据库")?
+}
+#[tauri::command]
+async fn edit_apply(
+    token: String,
+    password: String,
+    service: State<'_, Service>,
+) -> Result<(), String> {
+    let request = uuid::Uuid::parse_str(&token).map_err(|_| "编辑令牌无效")?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        service.edit_apply(&token, &password),
+    )
+    .await
+    .unwrap_or_else(|_| Err("状态未知，请核实原表和回收站，勿重复提交".into()));
+    audit("table_edit", request, result.is_ok());
+    result
+}
+#[tauri::command]
+fn edit_discard(token: String, service: State<Service>) {
+    let mut edit = service.bin.edit.lock().unwrap();
+    if edit.as_ref().is_some_and(|p| p.token == token) {
+        *edit = None;
+    }
+}
 fn main() {
     tauri::Builder::default()
         .menu(tab_menu::build)
@@ -238,6 +279,12 @@ fn main() {
                         }
                     }
                     let _guard = state.bin.lock.lock().await;
+                    {
+                        let mut edit = state.bin.edit.lock().unwrap();
+                        if edit.as_ref().is_some_and(edit::Plan::expired) {
+                            *edit = None;
+                        }
+                    }
                     if state.db.expire(bin_store::now()).is_err() {
                         eprintln!(
                             "[error] request={} actor=local action=expire failed",
@@ -249,6 +296,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            edit_preview,
+            edit_apply,
+            edit_discard,
             transfer_preview,
             transfer_apply,
             transfer_discard,

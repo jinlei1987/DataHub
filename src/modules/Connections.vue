@@ -44,7 +44,52 @@ import {
   type Connection,
 } from "../api/client";
 import { examples } from "../api/demo";
+import ContextMenu from "./ContextMenu.vue";
+import { copyText } from "../api/clipboard";
 const ws = useWorkspace();
+const menu = ref<InstanceType<typeof ContextMenu>>();
+function connectionMenu(e: MouseEvent, c: Connection) {
+  const demo = c.id === "demo",
+    busy = ws.busy(c.id),
+    connected = !!ws.catalogs[c.id];
+  menu.value?.show(e, [
+    {
+      label: "新建查询",
+      disabled: busy,
+      run: () => (connected ? ws.create(c.id) : ws.connect(c, true)),
+    },
+    {
+      label: "刷新",
+      disabled: busy,
+      run: () => (demo ? message.success("本地对象已刷新") : ws.connect(c)),
+    },
+    { label: "复制连接", disabled: demo, run: () => newConnection(c) },
+    {
+      label: "断开",
+      disabled: busy || demo || !connected,
+      run: () => ws.disconnect(c),
+    },
+  ]);
+}
+function objectMenu(e: MouseEvent, c: Connection, o: string) {
+  menu.value?.show(e, [
+    { label: "打开", run: () => ws.preview(c, o) },
+    {
+      label: "设计表",
+      disabled: !["mysql", "postgres"].includes(typeOf(c)),
+      run: () => ws.preview(c, o, true),
+    },
+    {
+      label:
+        typeOf(c) === "mongo"
+          ? "复制集合名"
+          : typeOf(c) === "redis"
+            ? "复制键名"
+            : "复制表名",
+      run: () => copyText(mask(o)),
+    },
+  ]);
+}
 const search = ref(""),
   open = ref(false),
   pending = ref(false),
@@ -183,6 +228,7 @@ defineExpose({ newConnection });
         type="search"
       />
     </div>
+    <ContextMenu ref="menu" />
     <div class="tree">
       <div v-for="g in groups" :key="g.id">
         <button class="group" @click="toggle(g.id)">
@@ -191,7 +237,10 @@ defineExpose({ newConnection });
           }}<span class="spacer" />{{ g.items.length }}
         </button>
         <div v-if="expanded(g.id)" v-for="c in g.items" :key="c.id">
-          <div class="node">
+          <div
+            class="node"
+            @contextmenu.stop.prevent="connectionMenu($event, c)"
+          >
             <button
               class="node-name"
               @click="activate(c)"
@@ -252,6 +301,7 @@ defineExpose({ newConnection });
                         ws.tab.name === '订单明细' &&
                         o === 'orders')),
                 }"
+                @contextmenu.stop.prevent="objectMenu($event, c, o)"
                 @click="ws.preview(c, o)"
               >
                 <component

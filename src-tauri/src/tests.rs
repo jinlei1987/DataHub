@@ -127,6 +127,7 @@ fn recycle_boundaries() {
     let vault = &svc.bin.vault;
     vault.init_key(&[17; 32]).unwrap();
     let original = vault::Snapshot {
+        edit: None,
         name: "example-key".into(),
         value: vec![42, 0, 255],
         ttl: -1,
@@ -391,4 +392,180 @@ async fn transfer_cycle() {
         assert_eq!(remaining["rows"][0], json!(["1", "保留原值"]));
     }
     std::fs::remove_file(svc.db.0).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "依赖两台隔离测试库中的随机表"]
+async fn editor_cycle() {
+    let svc = service();
+    svc.db.init().unwrap();
+    svc.db.init_bin().unwrap();
+    svc.bin.vault.init_key(&[41; 32]).unwrap();
+    let run = env::var("DATAHUB_RUN_ID").unwrap();
+    assert!(run.chars().all(|c| c.is_ascii_alphanumeric()) && run.len() == 11);
+    for (kind, port, var) in [
+        ("mysql", 23306, "DATAHUB_TRANSFER_MYSQL"),
+        ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
+    ] {
+        let mut p = profile(kind, port);
+        p.database = "transfer_lab".into();
+        p.username = "transfer_lab".into();
+        let id = svc.db.insert(&p, None).unwrap();
+        let pass = env::var(var).unwrap();
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), pass.clone());
+        let obj = |table: &str| {
+            if kind == "mysql" {
+                format!("`{table}`")
+            } else {
+                format!("\"public\".\"{table}\"")
+            }
+        };
+        let table = format!("dh_edit_{run}");
+        let read = async |sql: String| svc.run(&p, &pass, "query", &sql).await.unwrap();
+        let query = || format!("SELECT * FROM {} LIMIT 100;", obj(&table));
+        let before = read(query()).await;
+        eprintln!(
+            "{kind} headers={}, design={}",
+            before["comments"], before["design"]
+        );
+        assert_eq!(before["comments"][2], "商品名称");
+        assert_eq!(before["design"], true);
+        assert_eq!(before["fields"][4]["editable"], false);
+        assert!(read(format!(
+            "SELECT * FROM {} LIMIT 100;",
+            obj(&format!("dh_nokey_{run}"))
+        ))
+        .await
+        .get("versions")
+        .is_none());
+        let aliased = read(format!("SELECT label AS item, 2+3 AS item FROM {table}")).await;
+        assert_eq!(aliased["comments"], json!(["商品名称", ""]));
+        assert!(aliased.get("versions").is_none());
+        let index = before["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|r| r[0] == "1")
+            .unwrap();
+        let change = |kind: &str, column: &str, value: &str| edit::Change {
+            kind: kind.into(),
+            table: before["object"].as_str().unwrap().into(),
+            column: column.into(),
+            value: Some(value.into()),
+            keys: [("tenant".into(), "1".into()), ("id".into(), "1".into())].into(),
+            version: before["versions"][index].as_str().unwrap().into(),
+        };
+        let preview = async |c: edit::Change| {
+            svc.edit_preview(&id, c).await.unwrap()["token"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let latest = || {
+            svc.list_copies().unwrap()[0]["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(svc
+            .edit_preview(&id, change("cell", "id", "3"))
+            .await
+            .is_err());
+        assert!(svc
+            .edit_preview(&id, change("cell", "password", "3"))
+            .await
+            .is_err());
+        assert!(svc
+            .edit_preview(&id, change("add", "bad;name", "INTEGER"))
+            .await
+            .is_err());
+        let token = preview(change("cell", "label", "新值'中文")).await;
+        assert!(svc.edit_apply(&token, "invalid").await.is_err());
+        assert!(svc.list_copies().unwrap().is_empty());
+        svc.edit_apply(&token, &pass).await.unwrap();
+        assert!(svc.edit_apply(&token, &pass).await.is_err());
+        let actual = read(format!("SELECT label FROM {table} ORDER BY tenant")).await;
+        assert_eq!(actual["rows"], json!([["新值'中文"], [null]]));
+        assert!(svc
+            .edit_preview(&id, change("cell", "label", "并发"))
+            .await
+            .is_err());
+        svc.recover(&latest(), true).await.unwrap();
+        assert_eq!(
+            read(format!("SELECT label FROM {table} WHERE tenant=1")).await["rows"][0][0],
+            "测试"
+        );
+        let mut clear = change("cell", "label", "");
+        clear.value = None;
+        let token = preview(clear).await;
+        svc.edit_apply(&token, &pass).await.unwrap();
+        assert_eq!(
+            read(format!("SELECT label FROM {table} WHERE tenant=1")).await["rows"][0][0],
+            Value::Null
+        );
+        let first_copy = latest();
+        let current = read(query()).await;
+        let index = current["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|r| r[0] == "1")
+            .unwrap();
+        let mut second = change("cell", "price", "4.56");
+        second.version = current["versions"][index].as_str().unwrap().into();
+        let token = preview(second).await;
+        svc.edit_apply(&token, &pass).await.unwrap();
+        assert!(svc.recover(&first_copy, true).await.is_err());
+        let second_copy = svc
+            .list_copies()
+            .unwrap()
+            .into_iter()
+            .find(|item| item["id"] != first_copy)
+            .unwrap();
+        svc.recover(second_copy["id"].as_str().unwrap(), true)
+            .await
+            .unwrap();
+        svc.recover(&first_copy, true).await.unwrap();
+        assert_eq!(
+            read(format!("SELECT label FROM {table} WHERE tenant=1")).await["rows"][0][0],
+            "测试"
+        );
+        let token = preview(change("rename", "label", "label_v2")).await;
+        svc.edit_apply(&token, &pass).await.unwrap();
+        assert_eq!(read(query()).await["columns"][2], "label_v2");
+        svc.recover(&latest(), true).await.unwrap();
+        if kind == "postgres" {
+            let token = preview(change("comment", "label", "客户的'名称")).await;
+            svc.edit_apply(&token, &pass).await.unwrap();
+            assert_eq!(read(query()).await["comments"][2], "客户的'名称");
+            svc.recover(&latest(), true).await.unwrap();
+        }
+        assert_eq!(read(query()).await["comments"][2], "商品名称");
+        let token = preview(change("add", "notes", "TEXT")).await;
+        svc.edit_apply(&token, &pass).await.unwrap();
+        assert_eq!(read(query()).await["columns"][5], "notes");
+        assert!(svc.recover(&latest(), true).await.is_err());
+        svc.recover(&latest(), false).await.unwrap();
+    }
+    std::fs::remove_file(svc.db.0).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "需要已授权的本机 KingbaseES V8 测试实例"]
+async fn verify_kingbase() {
+    let svc = service();
+    let mut p = profile("kingbase", 54321);
+    p.username = env::var("DATAHUB_TEST_KINGBASE_USER").unwrap();
+    p.database = env::var("DATAHUB_TEST_KINGBASE_DB").unwrap();
+    let pass = env::var("DATAHUB_TEST_KINGBASE").unwrap();
+    p.validate().unwrap();
+    let version = svc.run(&p, &pass, "test", "").await.unwrap();
+    assert!(version["version"].is_string());
+    let catalog = svc.run(&p, &pass, "catalog", "").await.unwrap();
+    assert!(catalog["objects"].is_array());
+    let result = svc.run(&p, &pass, "query", "SELECT 42 AS n").await.unwrap();
+    assert_eq!(result["rows"][0][0], "42");
 }

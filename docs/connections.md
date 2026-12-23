@@ -14,7 +14,7 @@ docker compose ps postgres dm8 redis-guard
 |dev-mysql|3306|MySQL 8.0.46 JDBC、认证、常量查询|其他版本及 TLS|
 |dev-postgres|5432|PostgreSQL 16.16 JDBC、认证、NULL、常量查询|跨 Schema、其他版本|
 |dev-dm8|5236|DM 8.1.4.80 ARM，驱动、认证、元数据、DUAL 查询|大小写及兼容模式|
-|KingbaseES|由实例提供|驱动可加载|厂商镜像、实例联调|
+|KingbaseES|由实例提供|8.6.0 驱动加载及 URL|服务端安装与实例联调|
 |GBase 8a|由实例提供|独立表单和 URL 构造|驱动、服务端及 SQL 方言|
 |GBase 8s|由实例提供|驱动加载及实例名校验|服务端及本地化参数|
 |GBase 8c|由实例提供|独立表单和 URL 构造|驱动、服务端及 SQL 方言|
@@ -55,6 +55,7 @@ source "$HOME/.cargo/env"
   export DATAHUB_TRANSFER_MYSQL="$(awk -F= '$1=="MYSQL_PASSWORD"{print $2}' "$HOME/docker/datahub-transfer/mysql.env")"
   export DATAHUB_TRANSFER_PG="$(awk -F= '$1=="POSTGRES_PASSWORD"{print $2}' "$HOME/docker/datahub-transfer/pg.env")"
   export DATAHUB_RUN_ID="r$(uuidgen | tr -d '-' | cut -c1-10 | tr 'A-Z' 'a-z')"
+  bash scripts/seed-editor.sh && (cd src-tauri && cargo test --locked editor_cycle -- --ignored)
   bash scripts/seed-transfer.sh && (cd src-tauri && cargo test --locked transfer_cycle -- --ignored)
 )
 (cd "$HOME/docker" && docker compose stop transfer-mysql transfer-pg)
@@ -63,3 +64,9 @@ source "$HOME/.cargo/env"
 ## GBase 8s
 
 当前联调优先 8s。验证过 JDBC 3.6.5_2L1_13 驱动加载及连接 URL 格式。适配包是 Kylin 10 SP2 aarch64 安装程序，不能直接用 docker load 导入。厂商许可确认和服务端实机连接需单独验证。安装器、授权内容和驱动保留在本机，不上传代码仓库。
+
+## 人大金仓 KingbaseES V8
+
+本机 Maven 驱动可用 `KINGBASE_JDBC_JAR` 指向厂商提供的 `kingbase8-8.6.0.jar` 替换。重新执行 `pnpm jdbc && pnpm test` 验证驱动加载与 URL。安装介质为 Linux x86_64，Apple Silicon 需要 amd64 运行环境。介质、授权、账号和驱动均留在本机。
+
+在已授权、监听本机 54321 的 dev 实例上，配置独立环境变量 `DATAHUB_TEST_KINGBASE_USER`、`DATAHUB_TEST_KINGBASE_DB`、`DATAHUB_TEST_KINGBASE` 后运行 `(cd src-tauri && cargo test --locked verify_kingbase -- --ignored)`，检查认证、元数据及常量查询。该测试不写入用户表。

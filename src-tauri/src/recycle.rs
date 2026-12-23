@@ -26,6 +26,7 @@ return redis.call('DEL',KEYS[1])
 "#;
 #[derive(Default)]
 pub struct Bin {
+    pub edit: std::sync::Mutex<Option<crate::edit::Plan>>,
     pub lock: tokio::sync::Mutex<()>,
     pub vault: Vault,
 }
@@ -86,6 +87,7 @@ impl Service {
             .await
             .map_err(|_| "无法验证 RESTORE 权限，未执行删除")?;
         let copy = Snapshot {
+            edit: None,
             name: name.to_string(),
             value,
             ttl,
@@ -128,6 +130,9 @@ impl Service {
         }
         let (id, data) = self.db.read_copy(item)?;
         let copy = self.bin.vault.open(&format!("{id}:{item}"), data)?;
+        if let Some(payload) = copy.edit {
+            return self.restore_edit(item, &id, payload).await;
+        }
         let (p, remember) = self.db.get(&id)?;
         check_target(&p, &copy.name)?;
         let pass = self
@@ -155,7 +160,22 @@ impl Service {
                 .bin
                 .vault
                 .open(&format!("{owner}:{id}"), blob)
-                .map(|s| s.name)
+                .map(|s| {
+                    if let Some(change) = s.edit {
+                        row["kind"] = change["kind"].clone();
+                        if change["kind"] == "add" {
+                            row["previousFields"] = Value::Array(
+                                change["definition"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|f| serde_json::json!({"name":f["name"],"type":f["type"]}))
+                                    .collect(),
+                            );
+                        }
+                    }
+                    s.name
+                })
                 .unwrap_or_else(|_| "无法解密".into());
             row["label"] = Value::String(label);
         }

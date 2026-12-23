@@ -45,9 +45,10 @@ public final class Bridge {
         try (var conn = target.connect(request.path("password").asText())) {
             return switch (action) {
                 case "transfer_read","transfer_check","transfer_apply" -> Transfer.execute(conn,target,request);
+                case "edit_preview","edit_apply","edit_restore" -> TableEdit.execute(conn,target,request);
                 case "test" -> Map.of("version", conn.getMetaData().getDatabaseProductVersion());
                 case "catalog" -> Queries.catalog(conn, target);
-                case "query" -> Queries.select(conn, request.path("text").asText());
+                case "query" -> Queries.select(conn,target, request.path("text").asText());
                 default -> throw new IllegalArgumentException("未知操作");
             };
         }

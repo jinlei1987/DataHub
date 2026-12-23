@@ -28,7 +28,7 @@ impl Plan {
     }
 }
 impl Service {
-    fn endpoint(&self, id: &str) -> Result<(Profile, String)> {
+    pub(crate) fn endpoint(&self, id: &str) -> Result<(Profile, String)> {
         let (p, remember) = self.db.get(id)?;
         p.validate()?;
         if !matches!(p.kind.as_str(), "postgres" | "mysql")
