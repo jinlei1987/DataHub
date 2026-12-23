@@ -31,11 +31,8 @@ impl Service {
     pub(crate) fn endpoint(&self, id: &str) -> Result<(Profile, String)> {
         let (p, remember) = self.db.get(id)?;
         p.validate()?;
-        if !matches!(p.kind.as_str(), "postgres" | "mysql")
-            || p.env == "prod"
-            || p.database.is_empty()
-        {
-            return Err("仅支持指定数据库的本地或测试 MySQL / PostgreSQL 连接".into());
+        if !matches!(p.kind.as_str(), "postgres" | "mysql") || p.database.is_empty() {
+            return Err("仅支持指定数据库的 MySQL / PostgreSQL 连接".into());
         }
         let pass = self.session_secret(id, remember)?;
         Ok((p, pass))
@@ -45,8 +42,8 @@ impl Service {
         *slot = None;
         let (src, read_pass) = self.endpoint(&request.source)?;
         let (dst, write_pass) = self.endpoint(&request.destination)?;
-        if src.env != dst.env || write_pass.trim().is_empty() {
-            return Err("两端须为同一环境，目标连接必须已设置密码".into());
+        if write_pass.trim().is_empty() {
+            return Err("目标连接必须已设置密码".into());
         }
         let same_server = src.port == dst.port
             && (src.host.eq_ignore_ascii_case(&dst.host)

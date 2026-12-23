@@ -154,8 +154,8 @@ async function resolve() {
         <p v-if="problem" class="failure" role="alert">{{ problem }}</p>
       </template>
       <p v-else>
-        无法保证这项操作可恢复，已禁止执行。当前只开放本地或测试环境下，使用密码认证的
-        Redis 7+ 默认用户单键删除，不支持通配符、批量删除和 DROP。
+        无法保证这项操作可恢复，已禁止执行。当前仅支持使用密码认证的 Redis 7+
+        默认用户单键删除，不支持通配符、批量删除和 DROP。
       </p>
     </div>
   </a-modal>

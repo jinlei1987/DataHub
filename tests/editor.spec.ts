@@ -8,7 +8,7 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
       port: 5432,
       username: "developer",
       host: "127.0.0.1",
-      env: "dev",
+      env: "prod",
     };
     let label: string | null = "绿茶";
     Object.assign(window, {

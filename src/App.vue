@@ -233,7 +233,7 @@ onBeforeUnmount(() => {
               />
               <span class="read"
                 ><ShieldCheck />{{
-                  engine === "redis" && ws.current.profile.env !== "prod"
+                  engine === "redis"
                     ? "删除保护"
                     : ws.canDesign &&
                         ws.tab?.result?.versions &&

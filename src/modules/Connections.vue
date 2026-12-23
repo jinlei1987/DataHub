@@ -115,6 +115,9 @@ const groups = computed(() =>
     }))
     .filter((g) => g.items.length),
 );
+const hasServerField = computed(() =>
+  ["mongo", "gbase8s"].includes(form.value.kind),
+);
 const available = computed(() => ws.drivers.includes(form.value.kind));
 const matches = (value: string) =>
   value.toLowerCase().includes(search.value.toLowerCase().trim());
@@ -397,7 +400,7 @@ defineExpose({ newConnection });
           :max="65535"
           :precision="0"
       /></label>
-      <label
+      <label :class="{ 'field-wide': !hasServerField }"
         >{{
           form.kind === "dm"
             ? "模式（可选）"
@@ -406,7 +409,7 @@ defineExpose({ newConnection });
               : "数据库"
         }}<a-input v-model:value="form.database"
       /></label>
-      <label v-if="['mongo', 'gbase8s'].includes(form.kind)"
+      <label v-if="hasServerField"
         >{{ form.kind === "mongo" ? "认证库" : "实例名"
         }}<a-input
           v-model:value="form.server"
@@ -441,10 +444,7 @@ defineExpose({ newConnection });
             ? "未安装厂商 JDBC 驱动，请在本地构建时指定 " +
               form.kind.toUpperCase() +
               "_JDBC_JAR。"
-            : hint ||
-              (form.env === "prod"
-                ? "生产环境仅浏览。"
-                : "建议使用专用只读账号。保存前会先验证连接。")
+            : hint || "环境仅用于分组和显示。保存前会先验证连接。"
       }}
     </div>
     <div class="actions">

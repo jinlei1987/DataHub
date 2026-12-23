@@ -56,7 +56,7 @@ test("Redis 删除要求密码，恢复和永久清除只确认", async ({ page 
         host: "127.0.0.1",
         port: 26389,
         username: "",
-        env: "dev",
+        env: "prod",
       },
     };
     Object.assign(window, {
@@ -171,4 +171,41 @@ test("品牌仅在侧栏标题显示，最窄时保留刷新和新建按钮", as
   await expect(page.getByTitle("DataHub 版本")).toBeVisible();
   await page.keyboard.press("Meta+b");
   await expect(logo).toBeVisible();
+});
+
+test("所有数据库连接的用户名和密码都左右并排", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(".primary").click();
+  const dialog = page.locator(".ant-modal");
+  const kinds = dialog.locator(".kinds button");
+  await expect(kinds).toHaveCount(9);
+  for (const button of await kinds.all()) {
+    await button.click();
+    const name = (await button.innerText()).trim();
+    const fields = dialog.locator(".fields label");
+    const rect = async (i: number) => (await fields.nth(i).boundingBox())!;
+    const user = await rect(-2),
+      pass = await rect(-1),
+      db = await rect(4);
+    expect(user.y, name).toBe(pass.y);
+    expect(user.x + user.width, name).toBeLessThan(pass.x);
+    expect(db.y + db.height, name).toBeLessThan(user.y);
+    await expect(fields.nth(-2)).toContainText("用户名");
+    await expect(fields.nth(-1).locator("input")).toHaveAttribute(
+      "type",
+      "password",
+    );
+    if (["MongoDB", "GBase 8s"].includes(name)) {
+      const extra = await rect(5);
+      expect(extra.y, name).toBe(db.y);
+      expect(extra.x, name).toBe(pass.x);
+    } else {
+      expect(db.width, name).toBeGreaterThan(user.width + pass.width);
+    }
+    if (name === "MySQL")
+      await dialog.screenshot({
+        path: ".test-results/credentials.png",
+        animations: "disabled",
+      });
+  }
 });

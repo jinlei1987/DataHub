@@ -671,6 +671,9 @@ main,
   color: var(--text);
   font-size: var(--font);
 }
+.fields .field-wide {
+  grid-column: 1 / -1;
+}
 .fields .ant-input-number {
   width: 100%;
 }

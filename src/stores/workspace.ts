@@ -57,7 +57,6 @@ export const useWorkspace = defineStore("workspace", () => {
     const c = current.value;
     const allowed =
       c.profile.kind === "redis" &&
-      c.profile.env !== "prod" &&
       ["", "default"].includes(c.profile.username) &&
       key &&
       mask(key) === key &&
@@ -105,7 +104,6 @@ export const useWorkspace = defineStore("workspace", () => {
   const canDesign = computed(
     () =>
       !!tab.value?.result?.design &&
-      current.value.profile.env !== "prod" &&
       tab.value.executed === tab.value.text.trim(),
   );
   const pane = ref("result");

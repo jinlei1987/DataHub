@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-test("数据传输预检及确认，深浅色模式", async ({ page }) => {
+test("跨环境传输预检及确认，深浅色模式", async ({ page }) => {
   await page.addInitScript(() => {
     const profiles = ["mysql", "postgres"].map((kind, i) => ({
       id: kind,
@@ -11,7 +11,7 @@ test("数据传输预检及确认，深浅色模式", async ({ page }) => {
         port: i ? 5432 : 3306,
         username: "developer",
         host: "127.0.0.1",
-        env: "dev",
+        env: i ? "prod" : "local",
       },
     }));
     const fields = [
@@ -62,6 +62,12 @@ test("数据传输预检及确认，深浅色模式", async ({ page }) => {
   await page.getByTitle("订单库").click();
   await page.getByText("数据传输", { exact: true }).click();
   await expect(page.getByRole("button", { name: "预检数据" })).toBeDisabled();
+  await expect(
+    page.locator(".endpoint small").filter({ hasText: "本地环境" }),
+  ).toHaveCount(1);
+  await expect(
+    page.locator(".endpoint small").filter({ hasText: "生产环境" }),
+  ).toHaveCount(1);
   const table = page.locator(".endpoint .ant-select");
   await table.nth(1).click();
   await page

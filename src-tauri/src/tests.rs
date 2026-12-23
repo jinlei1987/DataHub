@@ -57,15 +57,26 @@ fn local_storage() {
     assert!(repo.get(&id).is_err());
     std::fs::remove_file(repo.0).unwrap();
 }
-#[tokio::test]
-async fn production_guard() {
-    let mut p = profile("postgres", 5432);
-    p.env = "prod".into();
-    let err = service()
-        .run(&p, "", "query", "SELECT 1")
-        .await
-        .unwrap_err();
-    assert!(err.contains("生产"));
+#[test]
+fn environment_labels_keep_the_same_endpoint_and_authentication() {
+    let svc = service();
+    svc.db.init().unwrap();
+    for label in ["local", "dev", "prod"] {
+        let mut p = profile("postgres", 25432);
+        p.env = label.into();
+        let id = svc.db.insert(&p, None).unwrap();
+        assert_eq!(svc.endpoint(&id).err().as_deref(), Some("需要重新认证"));
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), "fixture".into());
+        let (saved, _) = svc.endpoint(&id).unwrap();
+        assert_eq!(saved.env, label);
+        assert_eq!(saved.host, p.host);
+        assert_eq!(saved.port, p.port);
+        assert_eq!(saved.database, p.database);
+    }
+    std::fs::remove_file(svc.db.0).unwrap();
 }
 #[tokio::test]
 #[ignore = "需要本机 dev 数据库环境"]
@@ -163,11 +174,13 @@ fn recycle_boundaries() {
     std::fs::remove_file(svc.db.0).unwrap();
     let mut p = profile("redis", 26389);
     p.database = "0".into();
-    for key in ["", "*", "foo?", "a\nb"] {
-        assert!(recycle::check_target(&p, key).is_err());
+    for label in ["local", "dev", "prod"] {
+        p.env = label.into();
+        assert!(recycle::check_target(&p, "a").is_ok());
+        for key in ["", "*", "foo?", "a\nb"] {
+            assert!(recycle::check_target(&p, key).is_err());
+        }
     }
-    p.env = "prod".into();
-    assert!(recycle::check_target(&p, "a").is_err());
 }
 #[tokio::test]
 #[ignore = "仅对隔离的 dev-redis-guard 生成随机短期键"]
@@ -178,6 +191,8 @@ async fn redis_recycle_cycle() {
     svc.bin.vault.init_key(&[27; 32]).unwrap();
     let mut p = profile("redis", 26389);
     p.database = "0".into();
+    // 仅修改连接标签，仍使用本机隔离实例。
+    p.env = "prod".into();
     let pass = env::var("DATAHUB_GUARD_PASSWORD").unwrap();
     assert!(!pass.is_empty());
     let id = svc.db.insert(&p, None).unwrap();
@@ -341,6 +356,7 @@ async fn transfer_cycle() {
     assert!(run.chars().all(|c| c.is_ascii_alphanumeric()) && run.len() == 11);
     let register = |kind, port, key| {
         let mut p = profile(kind, port);
+        p.env = if kind == "mysql" { "local" } else { "prod" }.into();
         p.database = "transfer_lab".into();
         p.username = "transfer_lab".into();
         let id = svc.db.insert(&p, None).unwrap();
@@ -408,6 +424,7 @@ async fn editor_cycle() {
         ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
     ] {
         let mut p = profile(kind, port);
+        p.env = "prod".into();
         p.database = "transfer_lab".into();
         p.username = "transfer_lab".into();
         let id = svc.db.insert(&p, None).unwrap();

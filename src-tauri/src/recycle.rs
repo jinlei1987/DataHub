@@ -8,7 +8,7 @@ use redis::aio::MultiplexedConnection;
 use serde_json::Value;
 use std::time::Duration;
 type Result<T> = std::result::Result<T, String>;
-const REFUSED: &str = "仅限已认证的开发或本地 Redis 7+ 单键 DEL，其他危险操作一律禁止";
+const REFUSED: &str = "仅限已认证的 Redis 7+ 单键 DEL，其他危险操作一律禁止";
 const PASSWORD: &str = "密码不正确或连接不支持密码验证，未执行删除";
 const SNAPSHOT: &str = r#"
 local kind=redis.call('TYPE',KEYS[1]).ok
@@ -32,7 +32,6 @@ pub struct Bin {
 }
 pub fn check_target(p: &Profile, name: &str) -> Result<()> {
     if p.kind != "redis"
-        || p.env == "prod"
         || (!p.username.is_empty() && p.username != "default")
         || name.is_empty()
         || name.len() > 512

@@ -39,33 +39,20 @@ const choices = computed(() =>
     (c) =>
       !!ws.catalogs[c.id] &&
       ["postgres", "mysql"].includes(c.profile.kind) &&
-      !!c.profile.database &&
-      c.profile.env !== "prod",
+      !!c.profile.database,
   ),
 );
 const selected = (side: (typeof sides)[number]) =>
   choices.value.find((c) => c.id === ids[side]);
 const label = (c: Connection) =>
   c.profile.name + " / " + c.profile.database + " · " + titleOf(c);
-function options(side: (typeof sides)[number]) {
-  return choices.value
-    .filter(
-      (c) =>
-        side === "source" || c.profile.env === selected("source")?.profile.env,
-    )
-    .map((c) => ({ label: label(c), value: c.id }));
-}
+const options = computed(() =>
+  choices.value.map((c) => ({ label: label(c), value: c.id })),
+);
 function change(side: (typeof sides)[number], id: string) {
   ids[side] = id;
   tables[side] = "";
   problem.value = "";
-  if (
-    side === "source" &&
-    selected("source")?.profile.env !== selected("destination")?.profile.env
-  ) {
-    ids.destination = "";
-    tables.destination = "";
-  }
 }
 function show() {
   opened.value = true;
@@ -78,8 +65,7 @@ function show() {
     choices.value[0]?.id ??
     "";
   ids.destination =
-    options("destination").find((c) => c.value !== ids.source)?.value ??
-    ids.source;
+    options.value.find((c) => c.value !== ids.source)?.value ?? ids.source;
   tables.source = "";
   tables.destination = "";
 }
@@ -157,7 +143,7 @@ async function submit() {
     />
     <a-empty
       v-else-if="!choices.length"
-      description="请先连接本地或测试环境的 MySQL 或 PostgreSQL，并指定数据库。"
+      description="请先连接 MySQL 或 PostgreSQL，并指定数据库。"
     />
     <template v-else>
       <div class="route">
@@ -175,7 +161,7 @@ async function submit() {
                 :aria-label="side === 'source' ? '源连接' : '目标连接'"
                 :value="ids[side] || undefined"
                 placeholder="选择连接"
-                :options="options(side)"
+                :options="options"
                 :disabled="busy"
                 @change="(v) => change(side, String(v))"
               />
@@ -255,7 +241,7 @@ async function submit() {
         type="info"
         show-icon
         message="按同名字段追加到已有表，冲突时整批回滚"
-        description="每次传输一张表，最多 1 万行、20 万个单元格、400 万字符。两端必须为同一环境。不会覆盖、清空或自动创建表。"
+        description="每次传输一张表，最多 1 万行、20 万个单元格、400 万字符。可跨环境传输。不会覆盖、清空或自动创建表。"
       />
       <p role="alert" v-if="problem" class="failure">{{ problem }}</p>
     </template>

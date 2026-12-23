@@ -26,9 +26,6 @@ impl Service {
         {
             return Err("请求无效或文本超出上限".into());
         }
-        if action == "query" && p.env == "prod" && !matches!(p.kind.as_str(), "redis" | "mongo") {
-            return Err("当前生产连接仅开放对象浏览，请用只读账号并等待查询权限配置".into());
-        }
         tokio::time::timeout(Duration::from_secs(21), async {
             match p.kind.as_str() {
                 "redis" => adapters::redis_request(p, password, action, text).await,
