@@ -42,6 +42,7 @@ import Connections from "./modules/Connections.vue";
 import RecycleBin from "./modules/RecycleBin.vue";
 import Results from "./modules/Results.vue";
 import SqlEditor from "./components/SqlEditor.vue";
+import { version } from "../package.json";
 import icon from "../src-tauri/icons/datahub.svg";
 const ws = useWorkspace(),
   editor = ref<InstanceType<typeof SqlEditor>>(),
@@ -150,7 +151,12 @@ onBeforeUnmount(() => {
         <div class="brand" data-tauri-drag-region>
           <img :src="icon" draggable="false" />DataHub
         </div>
-        <button title="切换侧边栏 ⌘ B" @click="sidebar = !sidebar">
+        <button
+          title="切换侧边栏 ⌘ B"
+          :aria-expanded="sidebar"
+          aria-controls="connection-sidebar"
+          @click="sidebar = !sidebar"
+        >
           <PanelLeft />
         </button>
         <span class="rule" /><button @click="openQuery">
@@ -172,7 +178,7 @@ onBeforeUnmount(() => {
         </button>
       </header>
       <div class="body">
-        <Connections v-show="sidebar" ref="side" />
+        <Connections :visible="sidebar" ref="side" />
         <div
           v-show="sidebar"
           class="divider y"
@@ -283,6 +289,7 @@ onBeforeUnmount(() => {
           {{ editor?.cursor.column || 1 }} <span>UTF-8</span
           ><span>{{ sql ? "SQL" : engine === "redis" ? "SCAN" : "JSON" }}</span>
         </template>
+        <span class="rule" /><span title="DataHub 版本">v{{ version }}</span>
       </footer>
     </div>
     <a-drawer

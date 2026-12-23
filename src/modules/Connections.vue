@@ -46,6 +46,7 @@ import {
 import { examples } from "../api/demo";
 import ContextMenu from "./ContextMenu.vue";
 import { copyText } from "../api/clipboard";
+defineProps<{ visible: boolean }>();
 const ws = useWorkspace();
 const menu = ref<InstanceType<typeof ContextMenu>>();
 function connectionMenu(e: MouseEvent, c: Connection) {
@@ -211,7 +212,7 @@ watch(open, (v) => {
 defineExpose({ newConnection });
 </script>
 <template>
-  <aside class="sidebar">
+  <aside v-show="visible" id="connection-sidebar" class="sidebar">
     <div class="side-heading">
       <strong>数据库</strong><span class="spacer" /><button
         title="刷新对象"

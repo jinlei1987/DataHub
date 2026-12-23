@@ -558,6 +558,7 @@ async fn editor_cycle() {
 async fn verify_kingbase() {
     let svc = service();
     let mut p = profile("kingbase", 54321);
+    p.host = "localhost".into();
     p.username = env::var("DATAHUB_TEST_KINGBASE_USER").unwrap();
     p.database = env::var("DATAHUB_TEST_KINGBASE_DB").unwrap();
     let pass = env::var("DATAHUB_TEST_KINGBASE").unwrap();

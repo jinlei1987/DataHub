@@ -58,7 +58,8 @@ export const names: Record<string, string> = {
 export const emptyProfile = (kind: Kind): Profile => ({
   kind,
   name: "",
-  host: "127.0.0.1",
+  // 金仓 V8 驱动在本机对数字回环地址可能抛出 UnknownHostException。
+  host: kind === "kingbase" ? "localhost" : "127.0.0.1",
   port: engines[kind][1],
   database: engines[kind][2],
   server: "",

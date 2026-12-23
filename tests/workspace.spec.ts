@@ -119,3 +119,29 @@ test("Redis 删除要求密码，恢复和永久清除只确认", async ({ page 
     ).toBeVisible();
   }
 });
+
+test("侧栏按钮和快捷键保持筛选，状态栏显示版本，金仓默认本机地址", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const button = page.getByTitle("切换侧边栏 ⌘ B");
+  const search = page.getByLabel("搜索连接或对象");
+  const main = page.locator("main");
+  await expect(page.getByTitle("DataHub 版本")).toHaveText(/^v\d+\.\d+\.\d+$/);
+  await search.fill("orders");
+  const width = (await main.boundingBox())!.width;
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await expect(search).toBeHidden();
+  await expect(page.locator(".divider.y")).toBeHidden();
+  expect((await main.boundingBox())!.width).toBeGreaterThan(width);
+  await page.keyboard.press("Meta+b");
+  await expect(search).toBeVisible();
+  await expect(search).toHaveValue("orders");
+  await button.click();
+  await page.locator(".primary").click();
+  await page.getByText("人大金仓", { exact: true }).click();
+  await expect(page.getByLabel("主机", { exact: true })).toHaveValue(
+    "localhost",
+  );
+});

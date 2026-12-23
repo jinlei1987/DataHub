@@ -14,7 +14,7 @@ docker compose ps postgres dm8 redis-guard
 |dev-mysql|3306|MySQL 8.0.46 JDBC、认证、常量查询|其他版本及 TLS|
 |dev-postgres|5432|PostgreSQL 16.16 JDBC、认证、NULL、常量查询|跨 Schema、其他版本|
 |dev-dm8|5236|DM 8.1.4.80 ARM，驱动、认证、元数据、DUAL 查询|大小写及兼容模式|
-|KingbaseES|由实例提供|8.6.0 驱动加载及 URL|服务端安装与实例联调|
+|dev-kingbase|54321|V8R6、JDBC 8.6.0、认证、目录、中文、NULL、常量查询|其他版本与 TLS|
 |GBase 8a|由实例提供|独立表单和 URL 构造|驱动、服务端及 SQL 方言|
 |GBase 8s|由实例提供|驱动加载及实例名校验|服务端及本地化参数|
 |GBase 8c|由实例提供|独立表单和 URL 构造|驱动、服务端及 SQL 方言|
@@ -66,6 +66,16 @@ source "$HOME/.cargo/env"
 当前联调优先 8s。验证过 JDBC 3.6.5_2L1_13 驱动加载及连接 URL 格式。适配包是 Kylin 10 SP2 aarch64 安装程序，不能直接用 docker load 导入。厂商许可确认和服务端实机连接需单独验证。安装器、授权内容和驱动保留在本机，不上传代码仓库。
 
 ## 人大金仓 KingbaseES V8
+
+本机现有 Docker Compose 中的 `kingbase` 服务使用独立网络、外部命名卷 `dev-kingbase-data` 和本地 amd64 镜像，端口仅绑定 IPv4 回环地址。默认使用 Oracle 兼容模式、UTF-8 和 SCRAM 密码认证。临时授权有期限，续期请联系厂商。连接选择测试环境，主机使用 `localhost`，端口 `54321`，数据库 `test`。本机实测配套 JDBC 驱动传入数字回环地址会报 UnknownHostException，使用 localhost 可连接。
+
+```sh
+cd "$HOME/docker"
+docker compose up -d --no-deps --wait kingbase
+docker compose ps kingbase
+# 单独停用实例，保留数据卷
+docker compose stop kingbase
+```
 
 本机 Maven 驱动可用 `KINGBASE_JDBC_JAR` 指向厂商提供的 `kingbase8-8.6.0.jar` 替换。重新执行 `pnpm jdbc && pnpm test` 验证驱动加载与 URL。安装介质为 Linux x86_64，Apple Silicon 需要 amd64 运行环境。介质、授权、账号和驱动均留在本机。
 
