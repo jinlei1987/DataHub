@@ -41,6 +41,7 @@ import WorkspaceTabs from "./modules/WorkspaceTabs.vue";
 import Connections from "./modules/Connections.vue";
 import RecycleBin from "./modules/RecycleBin.vue";
 import Results from "./modules/Results.vue";
+import TableDesigner from "./modules/TableDesigner.vue";
 import SqlEditor from "./components/SqlEditor.vue";
 import { version } from "../package.json";
 const ws = useWorkspace(),
@@ -103,6 +104,7 @@ function keydown(e: KeyboardEvent) {
   else if (key === "w") ws.close(ws.active, e.shiftKey ? "all" : "current");
   else if (key === "b") sidebar.value = !sidebar.value;
   else if (key === "h" && e.shiftKey) historyOpen.value = true;
+  else if (ws.tab?.view !== "query") return;
   else if (key === "f" && e.shiftKey && sql.value) editor.value?.formatQuery();
   else if (key === "enter") ws.run(editor.value?.selection());
   else return;
@@ -182,7 +184,9 @@ onBeforeUnmount(() => {
         />
         <main ref="main">
           <WorkspaceTabs />
-          <template v-if="ws.tab">
+          <TableDesigner v-if="ws.tab?.view === 'design'" :key="ws.active" />
+          <Results v-else-if="ws.tab?.view === 'data'" :key="ws.active" />
+          <template v-else-if="ws.tab">
             <section class="toolbar">
               <button
                 class="play"
@@ -271,7 +275,15 @@ onBeforeUnmount(() => {
           }}</span
         >
         <div class="spacer" />
-        <template v-if="ws.tab">
+        <template v-if="ws.tab && ws.tab.view !== 'query'">
+          <span>{{ ws.current.profile.database }}</span>
+          <span class="rule" />
+          <span>{{ ws.tab.view === "design" ? "表结构" : "表数据" }}</span>
+          <span v-if="ws.tab.running">正在加载</span>
+          <span v-else-if="ws.tab.error" class="failure">加载失败</span>
+          <span v-else-if="ws.tab.result"><Clock3 />{{ ws.tab.ms }} ms</span>
+        </template>
+        <template v-else-if="ws.tab">
           <span v-if="ws.tab.running">正在查询</span
           ><span
             v-else-if="ws.tab.ms"

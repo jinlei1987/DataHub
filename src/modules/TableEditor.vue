@@ -9,7 +9,6 @@ import {
   Checkbox as ACheckbox,
   message,
 } from "ant-design-vue";
-import { KeyRound, Plus } from "lucide-vue-next";
 import { api, names, type Field } from "../api/client";
 import { mask } from "../api/privacy";
 import { useWorkspace } from "../stores/workspace";
@@ -96,7 +95,7 @@ function editCell(i: number, j: number, nil = false) {
     version: r.versions![i],
   };
 }
-defineExpose({ canEdit, editCell });
+defineExpose({ canEdit, editCell, design });
 function design(kind: Exclude<Kind, "cell">, field?: Field) {
   if (!ws.canDesign) return;
   const old = kind === "rename" ? field!.name : (field?.comment ?? null);
@@ -158,12 +157,9 @@ async function submit() {
     plan.value = undefined;
     message.success("已提交，变更前副本保留 7 天");
     ws.invalidate(t.id);
-    // 仅重新读取本次编辑对应的完整单表预览，不运行后来改写的 SQL。
-    if (ws.tab === t && t.executed === t.text.trim()) {
-      await ws.run();
-      if (d.kind !== "cell" && ws.tab === t && result.value?.fields)
-        ws.pane = "structure";
-    }
+    // 结构变更只刷新元数据，普通查询仅在原始预览 SQL 未被改写时刷新。
+    if (ws.tab === t && (t.view !== "query" || t.executed === t.text.trim()))
+      await ws.refresh();
   } catch (e) {
     problem.value = String(e);
   } finally {
@@ -173,56 +169,6 @@ async function submit() {
 }
 </script>
 <template>
-  <section v-if="ws.pane === 'structure' && result?.fields" class="structure">
-    <div class="design-tools">
-      <strong>{{ result.object }}</strong>
-      <span class="muted">{{
-        !ws.canDesign
-          ? "当前表结构只读"
-          : !result.versions
-            ? "无可用主键，数据只读"
-            : "可在结果集中双击修改普通字段"
-      }}</span>
-      <div class="spacer" />
-      <button :disabled="!ws.canDesign" @click="design('add')">
-        <Plus />新增字段
-      </button>
-    </div>
-    <table>
-      <thead>
-        <tr>
-          <th>字段名</th>
-          <th>类型</th>
-          <th>可空</th>
-          <th>注释</th>
-          <th>操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="field in result.fields" :key="field.name">
-          <td>
-            <KeyRound v-if="field.primary" aria-label="主键" /> {{ field.name }}
-            <small v-if="field.generated">自动生成</small>
-          </td>
-          <td>{{ field.type }}</td>
-          <td>{{ field.nullable ? "是" : "否" }}</td>
-          <td>{{ field.comment || "—" }}</td>
-          <td>
-            <button :disabled="!ws.canDesign" @click="design('rename', field)">
-              重命名
-            </button>
-            <button
-              v-if="ws.current.profile.kind === 'postgres'"
-              :disabled="!ws.canDesign || field.comment?.includes('****')"
-              @click="design('comment', field)"
-            >
-              编辑注释
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-  </section>
   <a-modal
     :open="!!draft"
     :title="draft ? titles[draft.kind] : ''"
@@ -320,13 +266,6 @@ async function submit() {
   </a-modal>
 </template>
 <style scoped>
-.structure {
-  overflow: auto;
-  flex: 1;
-  min-height: 0;
-  user-select: text;
-}
-.design-tools,
 .edit-form {
   display: flex;
   gap: var(--pad);
@@ -353,37 +292,5 @@ async function submit() {
   padding: var(--gap);
   max-height: calc(var(--head) * 3);
   overflow: auto;
-}
-.structure table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-}
-.structure th {
-  position: sticky;
-  top: 0;
-  background: var(--wash);
-  color: var(--secondary);
-}
-.structure td,
-.structure th {
-  padding: var(--gap) var(--pad);
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-.structure td:nth-child(4) {
-  max-width: 40vw;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.structure td svg {
-  color: var(--amber);
-  vertical-align: middle;
-}
-.structure button:not(:disabled) {
-  color: var(--accent);
-}
-.structure tbody tr:hover {
-  background: var(--hover);
 }
 </style>

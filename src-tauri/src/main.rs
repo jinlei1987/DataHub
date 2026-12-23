@@ -125,7 +125,7 @@ async fn execute(
     service: State<'_, Service>,
 ) -> Result<Value, String> {
     if uuid::Uuid::parse_str(&request_id).is_err()
-        || !matches!(action.as_str(), "catalog" | "query")
+        || !matches!(action.as_str(), "catalog" | "query" | "describe")
     {
         return Err("请求参数无效".into());
     }

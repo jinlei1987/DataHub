@@ -25,7 +25,11 @@ impl Service {
         p.validate()?;
         if text.len() > 65536
             || password.len() > 4096
-            || !matches!(action, "test" | "catalog" | "query")
+            || !matches!(action, "test" | "catalog" | "query" | "describe")
+            || (action == "describe"
+                && (!matches!(p.kind.as_str(), "mysql" | "postgres")
+                    || text.is_empty()
+                    || text.chars().count() > 129))
         {
             return Err("请求无效或文本超出上限".into());
         }

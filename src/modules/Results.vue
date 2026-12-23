@@ -24,7 +24,7 @@ import { copyText } from "../api/clipboard";
 const menu = ref<InstanceType<typeof ContextMenu>>(),
   editor = ref<InstanceType<typeof TableEditor>>();
 const ws = useWorkspace(),
-  search = ref(""),
+  search = ref(ws.tab?.view === "data" ? (ws.tab.filter ?? "") : ""),
   page = ref(1),
   pageSize = ref(50);
 const result = computed(() => ws.tab?.result);
@@ -56,9 +56,12 @@ const data = computed(() =>
 );
 watch([() => ws.active, result], () => {
   menu.value?.close();
-  if (ws.pane === "structure" && !result.value?.fields) ws.pane = "result";
+
   search.value = "";
   page.value = 1;
+});
+watch(search, (value) => {
+  if (ws.tab?.view === "data") ws.tab.filter = value;
 });
 watch([search, pageSize], () => (page.value = 1));
 const aliases: Record<string, string> = {
@@ -72,6 +75,8 @@ const aliases: Record<string, string> = {
 function comment(col: string, j: number) {
   return ws.tab?.id === "demo" ? aliases[col] : result.value?.comments?.[j];
 }
+const tablePage = computed(() => ws.tab?.view === "data");
+const object = computed(() => ws.tab?.object ?? result.value?.object);
 const twoLines = computed(
   () => ws.showComments && result.value?.columns.some(comment),
 );
@@ -144,29 +149,44 @@ async function copy() {
 <template>
   <section v-if="ws.tab" class="results">
     <div class="resultbar">
-      <button
-        :class="{ selected: ws.pane === 'result' }"
-        @click="ws.pane = 'result'"
-      >
-        <Table2 />结果集<span v-if="result"
-          >{{ result.rows.length }}{{ result.more ? "+" : "" }}</span
+      <template v-if="tablePage">
+        <strong class="data-title"><Table2 />表数据</strong>
+        <span class="rule" />
+        <button @click="ws.preview(ws.current, ws.tab.object!, true)">
+          <Columns3 />设计表
+        </button>
+        <span class="muted" v-if="result">{{
+          ws.canDesign &&
+          result.versions &&
+          result.fields?.some((f) => f.editable)
+            ? "可编辑"
+            : "只读"
+        }}</span>
+      </template>
+      <template v-else>
+        <button
+          :class="{ selected: ws.pane === 'result' }"
+          @click="ws.pane = 'result'"
         >
-      </button>
-      <button
-        :class="{ selected: ws.pane === 'message' }"
-        @click="ws.pane = 'message'"
-      >
-        <Terminal />消息
-      </button>
-      <button
-        v-if="result?.fields"
-        :class="{ selected: ws.pane === 'structure' }"
-        @click="ws.pane = 'structure'"
-      >
-        <Columns3 />表结构
-      </button>
+          <Table2 />结果集<span v-if="result"
+            >{{ result.rows.length }}{{ result.more ? "+" : "" }}</span
+          >
+        </button>
+        <button
+          :class="{ selected: ws.pane === 'message' }"
+          @click="ws.pane = 'message'"
+        >
+          <Terminal />消息
+        </button>
+        <button
+          v-if="result?.fields && object"
+          @click="ws.preview(ws.current, object!, true)"
+        >
+          <Columns3 />设计表
+        </button>
+      </template>
       <div class="spacer" />
-      <template v-if="ws.pane === 'result'">
+      <template v-if="tablePage || ws.pane === 'result'">
         <div class="search">
           <Search /><input
             placeholder="筛选结果"
@@ -182,7 +202,11 @@ async function copy() {
         >
           <MessageSquareText />
         </button>
-        <button title="重新执行" :disabled="!!ws.tab.running" @click="ws.run()">
+        <button
+          :title="tablePage ? '刷新数据' : '重新执行'"
+          :disabled="!!ws.tab.running"
+          @click="ws.refresh()"
+        >
           <RefreshCw /></button
         ><button :disabled="!result" title="复制结果" @click="copy">
           <Copy />
@@ -193,12 +217,13 @@ async function copy() {
       </template>
     </div>
     <div v-if="ws.tab.running" class="empty">
-      <Loader2 class="spin" />正在执行查询…
+      <Loader2 class="spin" />{{ tablePage ? "正在加载数据…" : "正在执行查询…"
+      }}<button v-if="tablePage" @click="ws.cancel()">取消</button>
     </div>
     <div v-else-if="ws.tab.error" class="empty failure">
       <CircleAlert />{{ ws.tab.error }}
     </div>
-    <div v-else-if="ws.pane === 'message'" class="log">
+    <div v-else-if="!tablePage && ws.pane === 'message'" class="log">
       {{
         result
           ? "查询成功，耗时 " +
@@ -209,8 +234,11 @@ async function copy() {
           : "等待执行查询。"
       }}{{ result?.more ? " 已达到预览上限，请缩小查询范围。" : "" }}
     </div>
+    <div v-else-if="!result && tablePage" class="empty">
+      <button @click="ws.refresh()"><RefreshCw />加载表数据</button>
+    </div>
     <div v-else-if="!result" class="empty"><Terminal />按 ⌘ Enter 执行查询</div>
-    <template v-else-if="ws.pane !== 'structure'">
+    <template v-else>
       <div class="grid">
         <vxe-table
           :key="ws.active + String(twoLines)"
@@ -300,7 +328,7 @@ async function copy() {
                 Math.min(offset + pageSize, filtered.length) +
                 " 行 · "
               : ""
-          }}共 {{ filtered.length }} 行{{
+          }}{{ tablePage ? "已加载" : "共" }} {{ filtered.length }} 行{{
             result.more ? "（预览截断）" : ""
           }}</span
         ><span class="spacer" />
@@ -321,6 +349,18 @@ async function copy() {
   </section>
 </template>
 <style scoped>
+.data-title {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding-inline: var(--gap);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.data-title svg {
+  color: var(--accent);
+}
+
 .col-heading {
   display: inline-flex;
   flex-direction: column;

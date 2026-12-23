@@ -14,14 +14,18 @@ import { examples, tables } from "../api/demo";
 import { runDemo } from "../api/sandbox";
 
 export type CloseScope = "current" | "others" | "left" | "right" | "all";
-interface Draft {
+interface TabTarget {
+  view: "query" | "data" | "design";
+  object?: string;
+}
+interface Draft extends TabTarget {
   initial: string;
   id: string;
   name: string;
   text: string;
   index: number;
 }
-interface Tab {
+interface Tab extends TabTarget {
   initial: string;
   key: string;
   id: string;
@@ -32,6 +36,9 @@ interface Tab {
   error?: string;
   ms: number;
   running?: string;
+  stale?: boolean;
+  filter?: string;
+  selectedField?: string;
 }
 interface Log {
   id: string;
@@ -67,6 +74,12 @@ export const useWorkspace = defineStore("workspace", () => {
   }
   function invalidate(id: string) {
     for (const t of tabs.value.filter((t) => t.id === id)) {
+      // 只在用户再次选中已打开的表页时读取失效内容。更换目标后不自动读新库。
+      t.stale = !!catalogs[id] && t.view !== "query" && !!t.result;
+      if (!catalogs[id]) {
+        t.filter = undefined;
+        t.selectedField = undefined;
+      }
       t.result = undefined;
       t.ms = 0;
       t.error = "";
@@ -104,9 +117,11 @@ export const useWorkspace = defineStore("workspace", () => {
   const canDesign = computed(
     () =>
       !!tab.value?.result?.design &&
-      tab.value.executed === tab.value.text.trim(),
+      (tab.value.view === "design"
+        ? tab.value.result.object === tab.value.object
+        : tab.value.executed === tab.value.text.trim()),
   );
-  const pane = ref("result");
+  const pane = ref<"result" | "message">("result");
   const controllers = new Map<string, AbortController>();
   const busy = (id: string) => loading.value.includes(id);
   function theme() {
@@ -125,7 +140,12 @@ export const useWorkspace = defineStore("workspace", () => {
       message.error(String(e));
     }
   }
-  function create(id: string, name?: string, text?: string) {
+  function create(
+    id: string,
+    name?: string,
+    text?: string,
+    target: TabTarget = { view: "query" },
+  ) {
     const c = connections.value.find((c) => c.id === id);
     if (!c) return;
     const kind = typeOf(c);
@@ -139,6 +159,7 @@ export const useWorkspace = defineStore("workspace", () => {
             : "SELECT 1;";
     const key = crypto.randomUUID();
     tabs.value.push({
+      ...target,
       key,
       id,
       name: name ?? "查询 " + ++sequence,
@@ -149,10 +170,20 @@ export const useWorkspace = defineStore("workspace", () => {
     active.value = key;
     pane.value = "result";
   }
-  async function run(selection?: string) {
-    const t = tab.value;
-    if (!t || prompt.value) return;
-    const text = (selection || t.text).trim();
+  function run(selection?: string) {
+    if (tab.value?.view === "query") return load(tab.value, selection);
+  }
+  function activateTab(key: string) {
+    active.value = key;
+    if (tab.value?.stale) void refresh();
+  }
+  function refresh() {
+    if (tab.value) return load(tab.value);
+  }
+  async function load(t: Tab, selection?: string) {
+    if (prompt.value) return;
+    const structure = t.view === "design";
+    const text = structure ? t.object : (selection || t.text).trim();
     if (!text || t.running) return;
     // Redis 查询只传 SCAN 模式。删除必须通过独立 IPC 并重新认证。
     const del = text.match(/^del[ \t]+([^\s;]+);?$/i);
@@ -161,13 +192,14 @@ export const useWorkspace = defineStore("workspace", () => {
       return;
     }
     if (
-      /\b(del|drop|delete|truncate|flushdb|flushall|unlink|update|alter|insert|replace|merge|destroy|rename|remove|deleteOne|deleteMany|dropDatabase|dropCollection|updateOne|updateMany|findOneAndDelete|replaceOne|grant|revoke|shutdown|eval|evalsha)\b/i.test(
+      !structure &&
+      (/\b(del|drop|delete|truncate|flushdb|flushall|unlink|update|alter|insert|replace|merge|destroy|rename|remove|deleteOne|deleteMany|dropDatabase|dropCollection|updateOne|updateMany|findOneAndDelete|replaceOne|grant|revoke|shutdown|eval|evalsha)\b/i.test(
         text,
       ) ||
-      (typeOf(current.value) === "redis" &&
-        /^(set|setex|mset|expire|persist|hdel|hset|incr|lpop|rpop|srem|zrem|restore|move|swapdb)\s/i.test(
-          text,
-        ))
+        (typeOf(current.value) === "redis" &&
+          /^(set|setex|mset|expire|persist|hdel|hset|incr|lpop|rpop|srem|zrem|restore|move|swapdb)\s/i.test(
+            text,
+          )))
     ) {
       requestDelete();
       return;
@@ -176,6 +208,7 @@ export const useWorkspace = defineStore("workspace", () => {
       start = performance.now();
     const ctrl = new AbortController();
     controllers.set(requestId, ctrl);
+    t.stale = false;
     t.running = requestId;
     t.error = "";
     t.result = undefined;
@@ -187,10 +220,12 @@ export const useWorkspace = defineStore("workspace", () => {
           : await api<Result>("execute", {
               requestId,
               id: t.id,
-              action: "query",
+              action: structure ? "describe" : "query",
               text,
             });
-      t.executed = text;
+      if (structure && (output.object !== t.object || !output.fields?.length))
+        throw Error("未能读取当前表的结构");
+      t.executed = structure ? undefined : text;
       t.result = displayResult(output);
     } catch (e) {
       t.error = String(e);
@@ -199,6 +234,7 @@ export const useWorkspace = defineStore("workspace", () => {
     } finally {
       t.ms = Math.max(1, Math.round(performance.now() - start));
       if (
+        t.view === "query" &&
         tabs.value.includes(t) &&
         mask(text) === text &&
         !/password|passwd|token|secret|auth\s|密钥|密码/i.test(text)
@@ -270,6 +306,8 @@ export const useWorkspace = defineStore("workspace", () => {
     if (remember) {
       // 只在内存保留文本，批量关闭时优先恢复用户正在查看的标签。
       const drafts = group.map((t) => ({
+        view: t.view,
+        object: t.object,
         id: t.id,
         name: t.name,
         text: t.text,
@@ -283,9 +321,10 @@ export const useWorkspace = defineStore("workspace", () => {
     if (selected && removed.has(selected.key)) {
       lastId.value = remember ? selected.id : "demo";
       const index = before.indexOf(selected);
-      active.value =
+      activateTab(
         (remaining.find((t) => before.indexOf(t) > index) ?? remaining.at(-1))
-          ?.key ?? "";
+          ?.key ?? "",
+      );
       pane.value = "result";
     }
     tabs.value = remaining;
@@ -364,8 +403,26 @@ export const useWorkspace = defineStore("workspace", () => {
       message.warning("对象名称含敏感信息，已限制自动预览");
       return;
     }
-    const type = typeOf(c),
-      quote = ["mysql", "gbase8a"].includes(type) ? "`" : '"';
+    const type = typeOf(c);
+    const tablePage = type === "mysql" || type === "postgres";
+    if (tablePage) {
+      const view = design ? "design" : "data";
+      const existing = tabs.value.find(
+        (t) => t.id === c.id && t.view === view && t.object === object,
+      );
+      if (existing) {
+        active.value = existing.key;
+        if (!existing.result) await refresh();
+        return;
+      }
+      // 设计页永远只发送对象名。数据页的只读预览语句不能在表标签里改写。
+      if (design) {
+        create(c.id, object, "", { view, object });
+        await refresh();
+        return;
+      }
+    }
+    const quote = ["mysql", "gbase8a"].includes(type) ? "`" : '"';
     const identifier = object
       .split(".")
       .map((n) => quote + n.replaceAll(quote, quote + quote) + quote)
@@ -376,12 +433,12 @@ export const useWorkspace = defineStore("workspace", () => {
     if (type === "gbase8s") sql = "SELECT FIRST 100 * FROM " + identifier + ";";
     if (type === "mongo") sql = object + "\n{}";
     if (type === "redis") sql = object.replace(/[?*\[\]\\]/g, "\\$&");
-    create(c.id, object, sql);
-    const target = tab.value;
-    await run();
-    if (design && target && tab.value === target) {
-      if (target.result?.fields) pane.value = "structure";
-      else if (!target.error) message.warning("该对象暂不支持设计表");
+    if (tablePage) {
+      create(c.id, object, sql, { view: "data", object });
+      await refresh();
+    } else {
+      create(c.id, object, sql);
+      await run();
     }
   }
   create("demo", examples[0].name, examples[0].sql);
@@ -402,6 +459,7 @@ export const useWorkspace = defineStore("workspace", () => {
     login,
     tabs,
     active,
+    activateTab,
     tab,
     current,
     history,
@@ -411,6 +469,7 @@ export const useWorkspace = defineStore("workspace", () => {
     inventory,
     create,
     run,
+    refresh,
     cancel,
     close,
     targets,

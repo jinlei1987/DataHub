@@ -3,6 +3,8 @@ import { ref, watch } from "vue";
 import { Dropdown as ADropdown, Modal as AModal } from "ant-design-vue";
 import {
   FileCode2,
+  Table2,
+  Columns3,
   Loader2,
   X,
   Plus,
@@ -23,7 +25,7 @@ watch(
 );
 </script>
 <template>
-  <nav class="tabs" aria-label="查询标签">
+  <nav class="tabs" aria-label="工作区标签">
     <div class="tab-scroll" ref="strip">
       <a-dropdown
         v-for="t in ws.tabs"
@@ -36,17 +38,25 @@ watch(
           :class="{ active: t.key === ws.active }"
           :aria-pressed="t.key === ws.active"
           :title="
+            (t.view === 'query'
+              ? ''
+              : t.view === 'design'
+                ? '设计表 · '
+                : '表数据 · ') +
             t.name +
             ' · ' +
             ws.connections.find((c) => c.id === t.id)?.profile.name
           "
-          @click="ws.active = t.key"
+          @click="ws.activateTab(t.key)"
           @mousedown.middle.prevent
           @auxclick.middle.prevent="ws.close(t.key)"
         >
-          <Loader2 v-if="t.running" class="spin" /><FileCode2 v-else /><span>{{
-            t.name
-          }}</span>
+          <Loader2 v-if="t.running" class="spin" /><Table2
+            v-else-if="t.view === 'data'"
+          /><Columns3 v-else-if="t.view === 'design'" /><FileCode2
+            v-else
+          /><span>{{ t.name }}</span
+          ><small v-if="t.view === 'design'" class="design-tag">设计</small>
           <i v-if="t.initial !== t.text" class="edited" title="内容已修改" />
           <X
             class="close"

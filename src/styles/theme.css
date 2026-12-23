@@ -446,6 +446,14 @@ main,
   box-shadow: inset 0 2px var(--brand);
   font-weight: 500;
 }
+.tab .design-tag {
+  flex: none;
+  font-size: var(--small);
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: var(--sm);
+  padding-inline: var(--sm);
+}
 .tab .close {
   margin-left: auto;
   width: 17px;

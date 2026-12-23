@@ -106,6 +106,28 @@ WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped ORDER BY
         return fields;
     }
 
+    // 设计页只读系统目录，表再宽也无需查询业务行或构造行版本。
+    static Map<String, Object> structure(Connection db, Target target, String object)
+            throws SQLException {
+        Table table = Table.parse(target, object);
+        var fields = describe(db, table);
+        if (fields.isEmpty()) throw new IllegalArgumentException("没有可见字段，请检查表名和元数据权限");
+        boolean design = true;
+        try {
+            table.verify(db, true);
+        } catch (IllegalArgumentException ex) {
+            // 视图等对象可查看字段，但不允许变更定义。
+            design = false;
+        }
+        return Map.of(
+                "object", object,
+                "fields", fields,
+                "design", design,
+                "columns", List.of(),
+                "rows", List.of(),
+                "more", false);
+    }
+
     private record Origin(String schema, String table, String name) {}
 
     private static Origin origin(ResultSetMetaData md, String kind, int i)

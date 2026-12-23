@@ -446,7 +446,25 @@ async fn editor_cycle() {
         let table = format!("dh_edit_{run}");
         let read = async |sql: String| svc.run(&p, &pass, "query", &sql).await.unwrap();
         let query = || format!("SELECT * FROM {} LIMIT 100;", obj(&table));
+        let object = if kind == "mysql" {
+            table.clone()
+        } else {
+            format!("public.{table}")
+        };
+        let schema = svc
+            .execute(&id, "schema", "describe", &object)
+            .await
+            .unwrap();
+        assert_eq!(schema["object"], object);
+        assert_eq!(schema["design"], true);
+        assert_eq!(schema["rows"], json!([]));
+        assert!(schema.get("versions").is_none());
+        assert!(svc
+            .run(&p, &pass, "describe", "bad;SELECT 1")
+            .await
+            .is_err());
         let before = read(query()).await;
+        assert_eq!(schema["fields"], before["fields"]);
         eprintln!(
             "{kind} headers={}, design={}",
             before["comments"], before["design"]
