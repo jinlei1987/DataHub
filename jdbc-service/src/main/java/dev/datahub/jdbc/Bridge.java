@@ -38,8 +38,14 @@ public final class Bridge {
     }
 
     static Map<String,Object> execute(JsonNode request) throws SQLException {
-        var target = Target.parse(request.get("profile"));
         String action = request.path("action").asText();
+        if (action.equals("inspect")) return new java.util.HashMap<>(DriverInfo.inspect(request.path("file").asText()));
+        var target = Target.parse(request.get("profile"));
+        // 只在信任确认之后，由后端提供已核对摘要的驱动类名，兼容没有 SPI 的旧包。
+        if (request.hasNonNull("driverClass")) {
+            try { Class.forName(request.get("driverClass").asText()); }
+            catch (ClassNotFoundException ex) { throw new IllegalArgumentException("找不到已选驱动类"); }
+        }
         if (action.equals("driver")) return Map.of("driver", DriverManager.getDriver(target.url()).getClass().getName());
         if (action.equals("query")) Queries.checkedSelect(request.path("text").asText());
         try (var conn = target.connect(request.path("password").asText())) {

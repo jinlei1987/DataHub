@@ -45,6 +45,7 @@ import {
   type Connection,
 } from "../api/client";
 import { examples } from "../api/demo";
+import DriverManager from "./DriverManager.vue";
 import ContextMenu from "./ContextMenu.vue";
 import { copyText } from "../api/clipboard";
 defineProps<{ visible: boolean }>();
@@ -64,6 +65,12 @@ function connectionMenu(e: MouseEvent, c: Connection) {
       label: "刷新",
       disabled: busy,
       run: () => (demo ? message.success("本地对象已刷新") : ws.connect(c)),
+    },
+    {
+      label: "编辑连接",
+      disabled:
+        demo || busy || ws.tabs.some((t) => t.id === c.id && !!t.running),
+      run: () => editConnection(c),
     },
     { label: "复制连接", disabled: demo, run: () => newConnection(c) },
     {
@@ -118,7 +125,58 @@ const groups = computed(() =>
 const hasServerField = computed(() =>
   ["mongo", "gbase8s"].includes(form.value.kind),
 );
-const available = computed(() => ws.drivers.includes(form.value.kind));
+const editing = ref<Connection>(),
+  copying = ref(false),
+  driverReady = ref(false);
+const jdbc = computed(() => !["redis", "mongo"].includes(form.value.kind));
+const available = computed(
+  () =>
+    desktop &&
+    (jdbc.value ? driverReady.value : ws.drivers.includes(form.value.kind)),
+);
+const identity = computed(() => {
+  const f = form.value;
+  return [
+    f.kind,
+    f.host,
+    f.port,
+    f.username,
+    f.database,
+    f.server,
+    f.tls,
+    f.driverId || "",
+  ];
+});
+const changedTarget = computed(() => {
+  const old = editing.value?.profile;
+  return (
+    old &&
+    identity.value.some(
+      (v, i) =>
+        v !==
+        [
+          old.kind,
+          old.host,
+          old.port,
+          old.username,
+          old.database,
+          old.server,
+          old.tls,
+          old.driverId || "",
+        ][i],
+    )
+  );
+});
+watch(identity, (after, before) => {
+  if (after.some((v, i) => v !== before[i])) {
+    hint.value = "";
+    if (editing.value || after.at(-1) !== before.at(-1)) pass.value = "";
+  }
+});
+watch(pass, () => {
+  if (open.value) hint.value = "";
+});
+
 const matches = (value: string) =>
   value.toLowerCase().includes(search.value.toLowerCase().trim());
 const objects = (c: Connection) =>
@@ -137,7 +195,20 @@ async function refresh() {
   for (const c of ws.saved) if (ws.catalogs[c.id]) void ws.connect(c);
   if (!ws.saved.length) message.success("本地对象已刷新");
 }
+function editConnection(c: Connection) {
+  editing.value = c;
+  copying.value = false;
+  driverReady.value = false;
+  form.value = { ...c.profile };
+  pass.value = "";
+  remember.value = c.remembered;
+  hint.value = "";
+  open.value = true;
+}
 function newConnection(copy?: Connection) {
+  editing.value = undefined;
+  copying.value = !!copy;
+  driverReady.value = false;
   form.value = copy
     ? { ...copy.profile, name: copy.profile.name + " 副本" }
     : emptyProfile("mysql");
@@ -147,18 +218,29 @@ function newConnection(copy?: Connection) {
   open.value = true;
 }
 function choose(kind: Kind) {
+  if (editing.value || kind === form.value.kind) return;
+  copying.value = false;
+  driverReady.value = false;
   form.value = { ...emptyProfile(kind), env: form.value.env };
   pass.value = "";
   hint.value = "";
 }
 async function save(test = false) {
+  if (pending.value || !available.value) return;
+  if (changedTarget.value && !pass.value) {
+    good.value = false;
+    hint.value = "目标、账号、驱动或 TLS 已变化，请重新输入密码";
+    return;
+  }
+  const current = editing.value;
   if (!form.value.name.trim())
     form.value.name = engines[form.value.kind][0] + " · " + form.value.host;
   pending.value = true;
   hint.value = "";
   try {
     const args = {
-      profile: form.value,
+      id: current?.id,
+      profile: { ...form.value },
       password: pass.value,
       remember: remember.value,
     };
@@ -168,13 +250,18 @@ async function save(test = false) {
       hint.value = "连接成功 · " + r.version;
       return;
     }
-    const id = await api<string>("save_connection", args);
+    const id = current?.id ?? (await api<string>("save_connection", args));
+    if (current) {
+      await api("update_connection", args);
+      ws.resetConnection(id, !!changedTarget.value);
+    }
     await ws.inventory();
     open.value = false;
     pass.value = "";
     search.value = "";
     const c = ws.saved.find((v) => v.id === id);
-    if (c) await ws.connect(c, true);
+    if (c) await ws.connect(c, !current);
+    if (current) message.success("连接已更新");
   } catch (e) {
     good.value = false;
     hint.value = String(e);
@@ -357,13 +444,15 @@ defineExpose({ newConnection });
   </aside>
   <a-modal
     v-model:open="open"
-    title="新建连接"
+    :title="editing ? '编辑连接 · ' + engines[form.kind][0] : '新建连接'"
+    centered
+    :keyboard="!pending"
     width="620px"
     :footer="null"
     :mask-closable="false"
     :closable="!pending"
   >
-    <div class="kinds">
+    <div v-if="!editing" class="kinds">
       <button
         v-for="k in kinds"
         :key="k"
@@ -376,7 +465,16 @@ defineExpose({ newConnection });
         />{{ engines[k][0] }}
       </button>
     </div>
-    <div class="fields">
+    <DriverManager
+      v-if="open && jdbc"
+      :key="form.kind"
+      v-model="form.driverId"
+      :kind="form.kind"
+      :use-default="!editing && !copying"
+      :disabled="pending"
+      @ready="driverReady = $event"
+    />
+    <fieldset class="fields" :disabled="pending">
       <label
         >连接名称<a-input
           v-model:value="form.name"
@@ -386,6 +484,7 @@ defineExpose({ newConnection });
       <label
         >环境<a-select
           v-model:value="form.env"
+          :disabled="pending"
           :options="
             Object.entries(names).map(([value, label]) => ({ label, value }))
           "
@@ -421,14 +520,23 @@ defineExpose({ newConnection });
       <label
         >密码<a-input-password
           v-model:value="pass"
+          :placeholder="
+            editing
+              ? changedTarget
+                ? '请重新输入密码'
+                : '留空复用当前凭据'
+              : undefined
+          "
           autocomplete="new-password"
           :visibility-toggle="false"
       /></label>
-    </div>
+    </fieldset>
     <div class="security">
-      <a-checkbox v-model:checked="remember">保存到 macOS 钥匙串</a-checkbox
+      <a-checkbox :disabled="pending" v-model:checked="remember"
+        >保存到 macOS 钥匙串</a-checkbox
       ><a-checkbox
         v-if="['mysql', 'postgres', 'mongo', 'redis'].includes(form.kind)"
+        :disabled="pending"
         v-model:checked="form.tls"
         >强制 TLS 并验证证书</a-checkbox
       >
@@ -441,10 +549,11 @@ defineExpose({ newConnection });
         !desktop
           ? "浏览器预览仅支持示例库，请使用桌面 App 连接。"
           : !available
-            ? "未安装厂商 JDBC 驱动，请在本地构建时指定 " +
-              form.kind.toUpperCase() +
-              "_JDBC_JAR。"
-            : hint || "环境仅用于分组和显示。保存前会先验证连接。"
+            ? "请在「管理驱动」中导入并选择此数据库的 JDBC 驱动。"
+            : hint ||
+              (changedTarget
+                ? "请核对新目标并重新输入密码，保存后会清空旧结果，保留查询文本。"
+                : "环境仅用于分组和显示。保存前会先验证连接。")
       }}
     </div>
     <div class="actions">
@@ -459,7 +568,7 @@ defineExpose({ newConnection });
         :disabled="!available"
         :loading="pending"
         @click="save()"
-        >保存并连接</a-button
+        >{{ editing ? "保存修改" : "保存并连接" }}</a-button
       >
     </div>
   </a-modal>

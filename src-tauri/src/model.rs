@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
@@ -11,6 +11,8 @@ pub struct Profile {
     pub database: String,
     pub server: String,
     pub tls: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub driver_id: String,
 }
 pub const JDBC: [&str; 7] = [
     "mysql", "postgres", "dm", "kingbase", "gbase8a", "gbase8s", "gbase8c",
@@ -18,6 +20,11 @@ pub const JDBC: [&str; 7] = [
 impl Profile {
     pub fn validate(&self) -> Result<(), String> {
         let valid = |s: &str| s.len() <= 128 && !s.chars().any(char::is_control);
+        if !self.driver_id.is_empty()
+            && (!JDBC.contains(&self.kind.as_str()) || !crate::drivers::valid_id(&self.driver_id))
+        {
+            return Err("无效的驱动标识".into());
+        }
         if !(JDBC.contains(&self.kind.as_str()) || matches!(self.kind.as_str(), "redis" | "mongo"))
             || !matches!(self.env.as_str(), "local" | "dev" | "prod")
             || self.port == 0

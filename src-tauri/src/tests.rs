@@ -11,12 +11,15 @@ fn profile(kind: &str, port: u16) -> Profile {
         username: String::new(),
         server: String::new(),
         tls: false,
+        driver_id: String::new(),
     }
 }
 fn service() -> Service {
     let db = Repository(env::temp_dir().join(format!("datahub-{}.sqlite", uuid::Uuid::new_v4())));
     Service {
         db,
+        credentials: Default::default(),
+        drivers: Default::default(),
         root: env::var_os("DATAHUB_TEST_RESOURCES")
             .map(Into::into)
             .unwrap_or_else(|| {
@@ -586,4 +589,161 @@ async fn verify_kingbase() {
     assert!(catalog["objects"].is_array());
     let result = svc.run(&p, &pass, "query", "SELECT 42 AS n").await.unwrap();
     assert_eq!(result["rows"][0][0], "42");
+}
+
+#[test]
+fn edit_keeps_identity_and_isolates_secrets() {
+    let svc = service();
+    svc.db.init().unwrap();
+    svc.db.init_bin().unwrap();
+    let mut p = profile("mysql", 23306);
+    let id = svc.db.insert(&p, None).unwrap();
+    svc.sessions
+        .lock()
+        .unwrap()
+        .insert(id.clone(), "fixture".into());
+    p.name = "修改备注".into();
+    p.env = "local".into();
+    assert_eq!(svc.edit_secret(&id, &p, "").unwrap(), "fixture");
+    svc.db.update(&id, &p, None).unwrap();
+    assert_eq!(svc.db.get(&id).unwrap().0.name, "修改备注");
+    assert_eq!(svc.db.list().unwrap().len(), 1);
+    p.driver_id = "a".repeat(64);
+    assert!(svc.edit_secret(&id, &p, "").is_err());
+    p.driver_id.clear();
+    p.host = "localhost".into();
+    assert!(svc.edit_secret(&id, &p, "").is_err());
+    assert_eq!(svc.edit_secret(&id, &p, "new").unwrap(), "new");
+    svc.db.stage("backup", &id, b"fixture").unwrap();
+    assert!(svc.edit_secret(&id, &p, "new").is_err());
+    p.driver_id = "../../bad".into();
+    assert!(p.validate().is_err());
+    std::fs::remove_file(svc.db.0).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "使用包内 JDBC 和独立临时驱动目录"]
+async fn driver_cycle() {
+    let mut svc = service();
+    let temp = env::temp_dir().join(format!("dh-driver-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&temp).unwrap();
+    svc.db.0 = temp.join("workspace.sqlite");
+    svc.db.init().unwrap();
+    let mut p = profile("postgres", 25432);
+    let path = svc.resolve_driver(&p).unwrap().file;
+    let list = svc.list_drivers("postgres").await.unwrap();
+    assert_eq!(list["items"][0]["driverClass"], "org.postgresql.Driver");
+    assert_eq!(list["items"][0]["id"], "");
+    let bad = temp.join("broken.jar");
+    std::fs::write(&bad, b"not a jar").unwrap();
+    assert!(svc.inspect_driver("postgres", bad.clone()).await.is_err());
+    assert!(svc.inspect_driver("redis", path.clone()).await.is_err());
+    let inspect = async |kind: &str, file: std::path::PathBuf| {
+        svc.inspect_driver(kind, file).await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let token = inspect("mysql", path.clone()).await;
+    assert!(svc.import_driver(&token).await.is_err());
+    std::fs::copy(&path, &bad).unwrap();
+    let token = inspect("postgres", bad.clone()).await;
+    std::fs::write(&bad, b"changed").unwrap();
+    assert!(svc.import_driver(&token).await.is_err());
+    let token = inspect("postgres", path.clone()).await;
+    assert!(
+        svc.list_drivers("postgres").await.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    );
+    let id = svc.import_driver(&token).await.unwrap();
+    assert!(svc.import_driver(&token).await.is_err());
+    assert!(svc.inspect_driver("postgres", path.clone()).await.is_err());
+    assert_eq!(
+        svc.list_drivers("postgres").await.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    svc.change_driver("postgres", &id, false).unwrap();
+    assert_eq!(svc.list_drivers("postgres").await.unwrap()["defaultId"], id);
+    assert!(svc.change_driver("postgres", &id, true).is_err());
+    assert_eq!(svc.resolve_driver(&p).unwrap().file, path);
+    p.driver_id = id.clone();
+    let copied = svc.resolve_driver(&p).unwrap().file;
+    assert!(copied.starts_with(&temp));
+    let conn = svc.db.insert(&p, None).unwrap();
+    assert_eq!(svc.db.get(&conn).unwrap().0.driver_id, id);
+    assert_eq!(
+        svc.run(&p, "", "driver", "").await.unwrap_err(),
+        "请求无效或文本超出上限"
+    );
+    svc.change_driver("postgres", "", false).unwrap();
+    assert!(svc.change_driver("postgres", &id, true).is_err());
+    svc.db.remove(&conn).unwrap();
+    std::fs::write(&copied, b"tampered").unwrap();
+    assert!(svc.resolve_driver(&p).is_err());
+    svc.change_driver("postgres", &id, true).unwrap();
+    assert!(!copied.exists() && path.exists());
+    assert!(svc.resolve_driver(&p).is_err());
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "仅使用 dev-transfer-pg、dev-transfer-mysql 和独立临时驱动目录"]
+async fn custom_driver_connection() {
+    for (kind, port, key) in [
+        ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
+        ("mysql", 23306, "DATAHUB_TRANSFER_MYSQL"),
+    ] {
+        let mut svc = service();
+        let temp = env::temp_dir().join(format!("dh-connection-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        svc.db.0 = temp.join("workspace.sqlite");
+        svc.db.init().unwrap();
+        svc.db.init_bin().unwrap();
+        let mut p = profile(kind, port);
+        p.database = "transfer_lab".into();
+        p.username = "transfer_lab".into();
+        let password = env::var(key).unwrap();
+        assert!(!password.is_empty());
+        let id = svc.db.insert(&p, None).unwrap();
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), password.clone());
+        let path = svc.resolve_driver(&p).unwrap().file;
+        let candidate = svc.inspect_driver(kind, path).await.unwrap();
+        let driver = svc
+            .import_driver(candidate["token"].as_str().unwrap())
+            .await
+            .unwrap();
+        svc.change_driver(kind, &driver, false).unwrap();
+        p.env = "prod".into();
+        p.name = "测试用分析库".into();
+        svc.update_connection(&id, &p, "", false).await.unwrap();
+        let old = svc.db.get(&id).unwrap().0;
+        assert!(old.driver_id.is_empty() && old.name == p.name);
+        p.driver_id = driver;
+        assert!(svc.update_connection(&id, &p, "", false).await.is_err());
+        assert!(svc
+            .update_connection(&id, &p, "invalid", false)
+            .await
+            .is_err());
+        assert!(svc.db.get(&id).unwrap().0.driver_id.is_empty());
+        svc.update_connection(&id, &p, &password, false)
+            .await
+            .unwrap();
+        assert_eq!(svc.db.get(&id).unwrap().0.driver_id, p.driver_id);
+        assert_eq!(svc.db.list().unwrap().len(), 1);
+        let result = svc
+            .execute(&id, "fixture", "query", "SELECT 42 AS n")
+            .await
+            .unwrap();
+        assert_eq!(result["rows"][0][0], "42");
+        std::fs::remove_dir_all(temp).unwrap();
+    }
 }

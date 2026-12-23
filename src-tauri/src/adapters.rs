@@ -10,25 +10,37 @@ use tokio::{io::AsyncWriteExt, process::Command};
 type Result<T> = std::result::Result<T, String>;
 
 pub async fn jdbc(
-    dir: &Path,
+    svc: &crate::service::Service,
     p: &Profile,
     password: &str,
     action: &str,
     text: &str,
 ) -> Result<Value> {
-    jdbc_payload(dir, p, password, action, json!({"text":text})).await
+    jdbc_payload(svc, p, password, action, json!({"text":text})).await
 }
 pub async fn jdbc_payload(
-    dir: &Path,
+    svc: &crate::service::Service,
     p: &Profile,
     password: &str,
     action: &str,
     mut payload: Value,
 ) -> Result<Value> {
-    let driver = dir.join("drivers").join(&p.kind);
-    if !driver.is_dir() {
-        return Err("本机未安装此 JDBC 驱动，请配置对应厂商驱动后重新构建".into());
+    let _lease = svc.drivers.access.read().await;
+    let driver = svc.resolve_driver(p)?;
+    payload["profile"] = json!(p);
+    payload["password"] = json!(password);
+    payload["action"] = json!(action);
+    if let Some(class) = driver.class {
+        payload["driverClass"] = json!(class);
     }
+    bridge(&svc.root, Some(&driver.file), payload).await
+}
+
+pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<Value> {
+    let classpath = std::env::join_paths(
+        std::iter::once(dir.join("lib").join("*")).chain(file.map(Path::to_path_buf)),
+    )
+    .map_err(|_| "驱动路径不合法")?;
     let mut proc = Command::new(dir.join("runtime/bin/java"))
         .args([
             "-Xmx192m",
@@ -36,11 +48,7 @@ pub async fn jdbc_payload(
             "-Dfile.encoding=UTF-8",
             "-cp",
         ])
-        .arg(format!(
-            "{}/*:{}/*",
-            dir.join("lib").display(),
-            driver.display()
-        ))
+        .arg(classpath)
         .arg("dev.datahub.jdbc.Bridge")
         .env_remove("JAVA_TOOL_OPTIONS")
         .env_remove("_JAVA_OPTIONS")
@@ -51,9 +59,6 @@ pub async fn jdbc_payload(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "未能启动内置 Java 服务")?;
-    payload["profile"] = json!(p);
-    payload["password"] = json!(password);
-    payload["action"] = json!(action);
     let mut input = proc.stdin.take().ok_or("JDBC 服务不可用")?;
     input
         .write_all(payload.to_string().as_bytes())

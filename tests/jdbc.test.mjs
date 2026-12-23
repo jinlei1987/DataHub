@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 const cwd = process.env.DATAHUB_TEST_RESOURCES || "src-tauri/resources";
 for (const kind of [
   "mysql",
@@ -17,6 +17,29 @@ for (const kind of [
     "JDBC URL " + kind,
     { skip: optional && !existsSync(cwd + "/drivers/" + kind) },
     () => {
+      const dir = "drivers/" + kind;
+      const jars = readdirSync(cwd + "/" + dir).filter((file) =>
+        file.endsWith(".jar"),
+      );
+      assert.equal(jars.length, 1);
+      const inspected = spawnSync(
+        "runtime/bin/java",
+        ["-cp", "lib/*", "dev.datahub.jdbc.Bridge"],
+        {
+          cwd,
+          input: JSON.stringify({
+            action: "inspect",
+            file: dir + "/" + jars[0],
+          }),
+          encoding: "utf8",
+          timeout: 10000,
+        },
+      );
+      const info = JSON.parse(inspected.stdout);
+      assert.ok(
+        info.driverClass && info.name && info.version,
+        inspected.stdout,
+      );
       const profile = {
         kind,
         host: "127.0.0.1",

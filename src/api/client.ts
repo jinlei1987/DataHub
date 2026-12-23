@@ -22,6 +22,7 @@ export interface Profile {
   username: string;
   server: string;
   tls: boolean;
+  driverId?: string;
 }
 export interface Connection {
   id: string;

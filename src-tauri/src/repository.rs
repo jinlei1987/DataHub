@@ -85,3 +85,33 @@ impl Repository {
         Ok(())
     }
 }
+
+impl Repository {
+    pub fn update(&self, id: &str, p: &Profile, password: Option<&str>) -> Result<()> {
+        p.validate()?;
+        let (_, saved) = self.get(id)?;
+        let old = if saved { Some(self.secret(id)?) } else { None };
+        let mut db = self.open()?;
+        let tx = db.transaction().map_err(|_| FAILED)?;
+        let config = serde_json::to_string(p).map_err(|_| FAILED)?;
+        if tx.execute("UPDATE dh_connection SET profile=?1, remembered=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND deleted=0 AND user_deleted=0",params![config,password.is_some(),id]).map_err(|_|FAILED)?!=1{
+            return Err(FAILED.into())
+        }
+        let changed = old.as_deref() != password;
+        let write_key = |value: Option<&str>| match value {
+            Some(s) => set_generic_password(STORE, id, s.as_bytes()),
+            None => delete_generic_password(STORE, id),
+        };
+        if changed {
+            write_key(password).map_err(|_| "钥匙串更新失败，未保存连接")?;
+        }
+        if tx.commit().is_err() {
+            // SQLite 与钥匙串无法共用事务，数据库失败时补偿钥匙串。
+            if changed {
+                write_key(old.as_deref()).map_err(|_| "保存失败，请核查钥匙串中的连接密码")?;
+            }
+            return Err(FAILED.into());
+        }
+        Ok(())
+    }
+}

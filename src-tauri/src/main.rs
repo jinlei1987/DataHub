@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
 mod bin_store;
+mod drivers;
 mod edit;
 mod model;
 mod recycle;
@@ -27,11 +28,31 @@ fn inventory(service: State<Service>) -> Result<Value, String> {
 }
 #[tauri::command]
 async fn test_connection(
+    id: Option<String>,
     profile: Profile,
     password: String,
     service: State<'_, Service>,
 ) -> Result<Value, String> {
+    let password = match id {
+        Some(id) => service.edit_secret(&id, &profile, &password)?,
+        None => password,
+    };
     service.run(&profile, &password, "test", "").await
+}
+#[tauri::command]
+async fn update_connection(
+    id: String,
+    profile: Profile,
+    password: String,
+    remember: bool,
+    service: State<'_, Service>,
+) -> Result<(), String> {
+    let target = uuid::Uuid::parse_str(&id).map_err(|_| "连接无效")?;
+    let result = service
+        .update_connection(&id, &profile, &password, remember)
+        .await;
+    audit("connection_update", target, result.is_ok());
+    result
 }
 #[tauri::command]
 async fn save_connection(
@@ -41,6 +62,10 @@ async fn save_connection(
     service: State<'_, Service>,
 ) -> Result<String, String> {
     service.run(&profile, &password, "test", "").await?;
+    let _lease = service.drivers.access.read().await;
+    if JDBC.contains(&profile.kind.as_str()) {
+        service.resolve_driver(&profile)?;
+    }
     let id = service
         .db
         .insert(&profile, remember.then_some(password.as_str()))?;
@@ -53,6 +78,11 @@ async fn save_connection(
 }
 #[tauri::command]
 async fn unlock(id: String, password: String, service: State<'_, Service>) -> Result<(), String> {
+    let _guard = service
+        .bin
+        .lock
+        .try_lock()
+        .map_err(|_| "连接正忙，请稍后再试")?;
     let (profile, _) = service.db.get(&id)?;
     service.run(&profile, &password, "test", "").await?;
     service.sessions.lock().unwrap().insert(id, password);
@@ -79,6 +109,7 @@ fn disconnect(id: String, remove: bool, service: State<Service>) -> Result<(), S
     if remove && service.db.has_copies(&id)? {
         return Err("请先处理该连接的回收副本".into());
     }
+    let _credentials = service.credentials.lock().unwrap();
     if remove {
         service.db.remove(&id)?;
     }
@@ -244,6 +275,7 @@ fn main() {
     tauri::Builder::default()
         .menu(tab_menu::build)
         .on_menu_event(tab_menu::handle)
+        .on_window_event(drivers::on_drop)
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -262,6 +294,8 @@ fn main() {
             db.init_bin().map_err(std::io::Error::other)?;
             app.manage(Service {
                 transfer: Default::default(),
+                credentials: Default::default(),
+                drivers: Default::default(),
                 bin: Default::default(),
                 root: app.path().resource_dir()?.join("resources"),
                 db,
@@ -296,6 +330,12 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            drivers::driver_list,
+            drivers::driver_inspect,
+            drivers::driver_import,
+            drivers::driver_test,
+            drivers::driver_default,
+            drivers::driver_remove,
             edit_preview,
             edit_apply,
             edit_discard,
@@ -309,6 +349,7 @@ fn main() {
             inventory,
             test_connection,
             save_connection,
+            update_connection,
             unlock,
             disconnect,
             execute,

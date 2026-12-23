@@ -4,6 +4,9 @@ use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 use tokio::sync::oneshot;
 
 pub struct Service {
+    // 配置与凭据必须成对读写，避免并发查询取得另一目标的口令。
+    pub credentials: Mutex<()>,
+    pub drivers: crate::drivers::DriverStore,
     pub transfer: tokio::sync::Mutex<Option<crate::transfer::Plan>>,
     pub bin: crate::recycle::Bin,
     pub root: PathBuf,
@@ -30,7 +33,7 @@ impl Service {
             match p.kind.as_str() {
                 "redis" => adapters::redis_request(p, password, action, text).await,
                 "mongo" => adapters::mongo_request(p, password, action, text).await,
-                _ => adapters::jdbc(&self.root, p, password, action, text).await,
+                _ => adapters::jdbc(self, p, password, action, text).await,
             }
         })
         .await
@@ -43,8 +46,11 @@ impl Service {
         action: &str,
         text: &str,
     ) -> Result<Value, String> {
-        let (profile, remember) = self.db.get(id)?;
-        let password = self.session_secret(id, remember)?;
+        let (profile, password) = {
+            let _credentials = self.credentials.lock().unwrap();
+            let (profile, remember) = self.db.get(id)?;
+            (profile, self.session_secret(id, remember)?)
+        };
         let (tx, rx) = oneshot::channel();
         {
             let mut tasks = self.running.lock().unwrap();
@@ -77,5 +83,63 @@ impl Service {
             return self.db.secret(id);
         }
         Err("需要重新认证".into())
+    }
+}
+
+impl Service {
+    pub fn edit_secret(&self, id: &str, p: &Profile, pass: &str) -> Result<String, String> {
+        p.validate()?;
+        let _credentials = self.credentials.lock().unwrap();
+        let (old, remember) = self.db.get(id)?;
+        if old.kind != p.kind {
+            return Err("变更数据库类型请新建连接".into());
+        }
+        let moved = old.host != p.host
+            || old.port != p.port
+            || old.database != p.database
+            || old.server != p.server
+            || old.username != p.username;
+        if moved && self.db.has_copies(id)? {
+            return Err("此连接仍有回收副本，不能修改目标或账号。可使用复制连接。".into());
+        }
+        // 自定义驱动可读取传入的口令，切换驱动或 TLS 也必须重新输入。
+        if pass.is_empty() && (moved || old.driver_id != p.driver_id || old.tls != p.tls) {
+            return Err("目标、账号、驱动或 TLS 已变化，请重新输入密码".into());
+        }
+        if pass.is_empty() {
+            return self
+                .session_secret(id, remember)
+                .map_err(|_| "请重新输入当前连接密码".to_string());
+        }
+        Ok(pass.to_owned())
+    }
+    pub async fn update_connection(
+        &self,
+        id: &str,
+        p: &Profile,
+        pass: &str,
+        remember: bool,
+    ) -> Result<(), String> {
+        let busy = "连接正忙，请等待当前操作结束";
+        let _guard = self.bin.lock.try_lock().map_err(|_| busy)?;
+        let mut transfer = self.transfer.try_lock().map_err(|_| busy)?;
+        let password = self.edit_secret(id, p, pass)?;
+        self.run(p, &password, "test", "").await?;
+        let _lease = self.drivers.access.read().await;
+        if crate::model::JDBC.contains(&p.kind.as_str()) {
+            self.resolve_driver(p)?;
+        }
+        let _credentials = self.credentials.lock().unwrap();
+        self.db
+            .update(id, p, remember.then_some(password.as_str()))?;
+        self.sessions.lock().unwrap().insert(id.into(), password);
+        if transfer.as_ref().is_some_and(|plan| plan.uses(id)) {
+            *transfer = None;
+        }
+        let mut edit = self.bin.edit.lock().unwrap();
+        if edit.as_ref().is_some_and(|plan| plan.id == id) {
+            *edit = None;
+        }
+        Ok(())
     }
 }

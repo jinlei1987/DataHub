@@ -56,8 +56,7 @@ impl Service {
             return Err("编辑参数无效".into());
         }
         let mut payload = json!(change);
-        let check =
-            jdbc_payload(&self.root, &p, &password, "edit_preview", payload.clone()).await?;
+        let check = jdbc_payload(self, &p, &password, "edit_preview", payload.clone()).await?;
         let token = Uuid::new_v4().to_string();
         let response = json!({"token":token,"sql":check["sql"],"old":check["old"]});
         for field in ["definition", "old", "after"] {
@@ -117,7 +116,7 @@ impl Service {
         if owner != id || verified.edit.as_ref() != Some(&payload) {
             return Err("无法验证编辑副本，已阻止写入".into());
         }
-        let result = jdbc_payload(&self.root, &p, password, "edit_apply", payload).await;
+        let result = jdbc_payload(self, &p, password, "edit_apply", payload).await;
         match result {
             Ok(_) => self
                 .db
@@ -149,7 +148,7 @@ impl Service {
             .endpoint(id)
             .map_err(|_| "请先重新连接原数据库，再恢复修改".to_owned())?;
         self.db.read_copy(item)?;
-        jdbc_payload(&self.root, &p, &password, "edit_restore", payload).await?;
+        jdbc_payload(self, &p, &password, "edit_restore", payload).await?;
         self.db.finish(item, true)
     }
 }

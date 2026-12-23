@@ -326,6 +326,14 @@ export const useWorkspace = defineStore("workspace", () => {
       loading.value = loading.value.filter((k) => k !== c.id);
     }
   }
+  function resetConnection(id: string, changed: boolean) {
+    delete catalogs[id];
+    if (changed) {
+      history.value = history.value.filter((h) => h.id !== id);
+      closed.value = closed.value.filter((t) => t.id !== id);
+      invalidate(id);
+    }
+  }
   function disconnect(c: Connection, remove = false) {
     const group = tabs.value.filter((t) => t.id === c.id);
     review(
@@ -384,6 +392,7 @@ export const useWorkspace = defineStore("workspace", () => {
     danger,
     requestDelete,
     invalidate,
+    resetConnection,
     saved,
     connections,
     drivers,

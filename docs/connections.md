@@ -28,6 +28,10 @@ docker compose ps postgres dm8 redis-guard
 
 ## 驱动
 
+0.4.0 起，在新建或编辑连接窗口打开「管理驱动」即可导入单个独立 JAR，无需重新打包。确认可信前仅解析元数据，不执行候选包。请从可信渠道独立核实完整摘要。自定义驱动与内置驱动分开存放，切换默认项不改变已有连接。运行时只加载当前连接选择的驱动。详见[使用说明](../README.md#编辑连接和管理驱动)。
+
+### 构建内置驱动
+
 Java 17 子进程按目标组装独立类路径。基础依赖从 Maven 缓存或 Maven Central 加载，DM、KingbaseES、GBase 8s 优先读取本机指定版本缓存。自备厂商 JAR 时设置 DM_JDBC_JAR、KINGBASE_JDBC_JAR、GBASE8A_JDBC_JAR、GBASE8S_JDBC_JAR 或 GBASE8C_JDBC_JAR，重新运行 pnpm jdbc 和 pnpm test。缺失驱动会被标记，测试显示 SKIP。仅载入厂商可信包，当前构建含自用驱动，禁止作为公开发行包直接分发。
 
 官方入口见 [金仓](https://www.kingbase.com.cn/download.html)、[南大通用](https://www.gbase.cn/download)、[达梦](https://eco.dameng.com/document/dm/zh-cn/app-dev/java-jdbc.html)。没有镜像时，避免给现有 Compose 添加无法拉取或未经核实的占位服务。

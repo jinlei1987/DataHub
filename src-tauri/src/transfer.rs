@@ -63,7 +63,7 @@ impl Service {
             return Err("请选择源表和目标表".into());
         }
         let mut data = jdbc_payload(
-            &self.root,
+            self,
             &src,
             &read_pass,
             "transfer_read",
@@ -71,7 +71,7 @@ impl Service {
         )
         .await?;
         let checked = jdbc_payload(
-            &self.root,
+            self,
             &dst,
             &write_pass,
             "transfer_check",
@@ -105,6 +105,6 @@ impl Service {
         }
         let plan = slot.take().ok_or(EXPIRED)?;
         // 使用再次输入的密码建立新的目标连接，禁止失败自动重放。
-        jdbc_payload(&self.root, &dst, password, "transfer_apply", plan.data).await
+        jdbc_payload(self, &dst, password, "transfer_apply", plan.data).await
     }
 }
