@@ -162,9 +162,7 @@ svg.lucide {
   line-height: 1;
   letter-spacing: -0.025em;
   gap: var(--gap);
-  margin-right: var(--gap);
-  padding-right: var(--lg);
-  border-right: 1px solid var(--line);
+  color: var(--ink);
   white-space: nowrap;
 }
 .brand img {
@@ -200,10 +198,9 @@ svg.lucide {
   flex-shrink: 0;
 }
 .side-heading {
-  height: var(--head);
+  flex: 0 0 var(--head);
   padding-left: var(--sm);
   gap: 0;
-  font-size: 14px;
 }
 .side-heading button {
   width: var(--foot);

@@ -145,3 +145,30 @@ test("侧栏按钮和快捷键保持筛选，状态栏显示版本，金仓默�
     "localhost",
   );
 });
+
+test("品牌仅在侧栏标题显示，最窄时保留刷新和新建按钮", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sidebar-width", "202"));
+  await page.goto("/");
+  const heading = page.locator(".side-heading");
+  const logo = heading.locator(".brand img");
+  await expect(page.locator(".top .brand")).toHaveCount(0);
+  await expect(heading.locator(".brand")).toHaveText("DataHub");
+  await expect(logo).toBeVisible();
+  await expect
+    .poll(() => logo.evaluate((el) => (el as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0);
+  const bounds = (await heading.boundingBox())!;
+  const brand = (await heading.locator(".brand").boundingBox())!;
+  const refresh = (await heading.getByTitle("刷新对象").boundingBox())!;
+  const add = (await heading.getByTitle("新建连接").boundingBox())!;
+  expect(brand.x + brand.width).toBeLessThanOrEqual(refresh.x);
+  expect(add.x + add.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+  await page.getByTitle("深色模式").click();
+  await expect(logo).toBeVisible();
+  await page.screenshot({ path: ".test-results/sidebar-narrow-dark.png" });
+  await page.getByTitle("切换侧边栏 ⌘ B").click();
+  await expect(logo).toBeHidden();
+  await expect(page.getByTitle("DataHub 版本")).toBeVisible();
+  await page.keyboard.press("Meta+b");
+  await expect(logo).toBeVisible();
+});

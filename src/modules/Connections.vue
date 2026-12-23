@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import icon from "../../src-tauri/icons/datahub.svg";
 import { mask } from "../api/privacy";
 import { computed, ref, watch } from "vue";
 import {
@@ -212,12 +213,16 @@ watch(open, (v) => {
 defineExpose({ newConnection });
 </script>
 <template>
-  <aside v-show="visible" id="connection-sidebar" class="sidebar">
+  <aside
+    v-show="visible"
+    id="connection-sidebar"
+    class="sidebar"
+    aria-label="数据库连接"
+  >
     <div class="side-heading">
-      <strong>数据库</strong><span class="spacer" /><button
-        title="刷新对象"
-        @click="refresh"
-      >
+      <strong class="brand"
+        ><img :src="icon" alt="" draggable="false" />DataHub</strong
+      ><span class="spacer" /><button title="刷新对象" @click="refresh">
         <RefreshCw /></button
       ><button title="新建连接" @click="newConnection()"><Plus /></button>
     </div>

@@ -43,7 +43,6 @@ import RecycleBin from "./modules/RecycleBin.vue";
 import Results from "./modules/Results.vue";
 import SqlEditor from "./components/SqlEditor.vue";
 import { version } from "../package.json";
-import icon from "../src-tauri/icons/datahub.svg";
 const ws = useWorkspace(),
   editor = ref<InstanceType<typeof SqlEditor>>(),
   side = ref<InstanceType<typeof Connections>>();
@@ -148,9 +147,6 @@ onBeforeUnmount(() => {
       :style="{ '--side': width + 'px', '--split': ratio + '%' }"
     >
       <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>
-          <img :src="icon" draggable="false" />DataHub
-        </div>
         <button
           title="切换侧边栏 ⌘ B"
           :aria-expanded="sidebar"
