@@ -36,6 +36,10 @@ record ColumnInfo(
             Pattern.compile(
                     "(?iu)password|passwd|passphrase|token|secret|api_?key|private_?key|credential|口令|密码|密钥|身份证|手机号");
 
+    static boolean sensitive(String name) {
+        return PRIVATE.matcher(name).find();
+    }
+
     static boolean masked(String value) {
         return value != null
                 && (value.contains("****")
@@ -119,13 +123,26 @@ WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped ORDER BY
             // 视图等对象可查看字段，但不允许变更定义。
             design = false;
         }
+        var specs = ColumnSpec.read(db, table, fields);
         return Map.of(
-                "object", object,
-                "fields", fields,
-                "design", design,
-                "columns", List.of(),
-                "rows", List.of(),
-                "more", false);
+                "definitions",
+                specs,
+                "schemaVersion",
+                TableEdit.version(specs),
+                "types",
+                table.mysql() ? ColumnSpec.MYSQL : ColumnSpec.PG,
+                "object",
+                object,
+                "fields",
+                fields,
+                "design",
+                design,
+                "columns",
+                List.of(),
+                "rows",
+                List.of(),
+                "more",
+                false);
     }
 
     private record Origin(String schema, String table, String name) {}

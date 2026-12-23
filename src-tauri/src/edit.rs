@@ -12,7 +12,25 @@ const BUSY: &str = "已有编辑或回收操作进行中";
 const STALE: &str = "编辑预览已失效，请重新核对";
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct FieldEdit {
+    original: String,
+    name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+    length: Option<u32>,
+    scale: Option<u32>,
+    nullable: bool,
+    #[serde(rename = "defaultMode")]
+    default_mode: String,
+    #[serde(rename = "defaultValue")]
+    default_value: String,
+    comment: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Change {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<FieldEdit>,
     pub kind: String,
     pub table: String,
     pub column: String,
@@ -42,7 +60,23 @@ impl Service {
         if password.trim().is_empty() {
             return Err("无密码连接禁止编辑".into());
         }
-        if !matches!(change.kind.as_str(), "cell" | "rename" | "comment" | "add")
+        if !matches!(
+            change.kind.as_str(),
+            "cell" | "rename" | "comment" | "add" | "schema"
+        ) || (change.kind == "schema") == change.edits.is_empty()
+            || change.edits.len() > 128
+            || change.edits.iter().any(|e| {
+                e.original.len() > 256
+                    || e.name.is_empty()
+                    || e.name.len() > 256
+                    || e.data_type.len() > 48
+                    || e.default_value.len() > 16384
+                    || e.comment.len() > 16384
+                    || !matches!(
+                        e.default_mode.as_str(),
+                        "none" | "null" | "constant" | "now"
+                    )
+            })
             || change.table.len() > 512
             || change.column.len() > 192
             || change.value.as_ref().is_some_and(|v| v.len() > 65536)
@@ -57,6 +91,15 @@ impl Service {
         }
         let mut payload = json!(change);
         let check = jdbc_payload(self, &p, &password, "edit_preview", payload.clone()).await?;
+        if payload["kind"] == "schema" {
+            if !check["definition"].is_array()
+                || !check["after"].is_array()
+                || !check["sql"].is_string()
+            {
+                return Err("驱动未返回可恢复的定义".into());
+            }
+            payload["addOnly"] = json!(check["modified"] == false);
+        }
         let token = Uuid::new_v4().to_string();
         let response = json!({"token":token,"sql":check["sql"],"old":check["old"]});
         for field in ["definition", "old", "after"] {
@@ -141,7 +184,7 @@ impl Service {
         }
     }
     pub async fn restore_edit(&self, item: &str, id: &str, payload: Value) -> Result<()> {
-        if payload["kind"] == "add" {
+        if payload["kind"] == "add" || payload["addOnly"] == true {
             return Err("新增列可能已有数据，禁止自动删列".into());
         }
         let (p, password) = self

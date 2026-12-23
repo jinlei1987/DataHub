@@ -57,7 +57,7 @@ watch(
             v-else
           /><span>{{ t.name }}</span
           ><small v-if="t.view === 'design'" class="design-tag">设计</small>
-          <i v-if="t.initial !== t.text" class="edited" title="内容已修改" />
+          <i v-if="ws.dirtyTab(t)" class="edited" title="内容已修改" />
           <X
             class="close"
             aria-label="关闭标签"
@@ -130,7 +130,7 @@ watch(
       </p>
       <p v-else>
         本次会话内可重新打开最近关闭的 20
-        个标签。只保留查询文本，不保留结果，退出应用后清空。
+        个标签。只保留查询文本，未保存的表结构修改会丢失，退出应用后清空。
       </p>
     </template>
   </a-modal>

@@ -1,3 +1,4 @@
+import { changed, type Definition } from "../api/schema";
 import { mask, displayResult } from "../api/privacy";
 import { computed, ref, reactive } from "vue";
 import { defineStore } from "pinia";
@@ -39,6 +40,7 @@ interface Tab extends TabTarget {
   stale?: boolean;
   filter?: string;
   selectedField?: string;
+  schemaDraft?: Definition[];
 }
 interface Log {
   id: string;
@@ -72,8 +74,17 @@ export const useWorkspace = defineStore("workspace", () => {
       new TextEncoder().encode(key).length <= 512;
     danger.value = { connection: c, key: allowed ? key : undefined };
   }
+  function dirtyTab(t: Tab) {
+    return (
+      t.initial !== t.text ||
+      !!t.schemaDraft?.some((f, i) => changed(t.result?.definitions?.[i], f))
+    );
+  }
   function invalidate(id: string) {
     for (const t of tabs.value.filter((t) => t.id === id)) {
+      // 保留未保存的结构草稿，提交时由后端核对版本，不用外部刷新覆盖用户输入。
+      if (t.view === "design" && dirtyTab(t)) continue;
+      t.schemaDraft = undefined;
       // 只在用户再次选中已打开的表页时读取失效内容。更换目标后不自动读新库。
       t.stale = !!catalogs[id] && t.view !== "query" && !!t.result;
       if (!catalogs[id]) {
@@ -183,6 +194,8 @@ export const useWorkspace = defineStore("workspace", () => {
   async function load(t: Tab, selection?: string) {
     if (prompt.value) return;
     const structure = t.view === "design";
+    if (structure && dirtyTab(t)) return;
+    t.schemaDraft = undefined;
     const text = structure ? t.object : (selection || t.text).trim();
     if (!text || t.running) return;
     // Redis 查询只传 SCAN 模式。删除必须通过独立 IPC 并重新认证。
@@ -288,7 +301,7 @@ export const useWorkspace = defineStore("workspace", () => {
     remove = false,
   ) {
     if (prompt.value) return;
-    const dirty = group.filter((t) => t.initial !== t.text).length;
+    const dirty = group.filter(dirtyTab).length;
     const running = group.filter((t) => t.running).length;
     if (!dirty && !running && !remove) {
       action();
@@ -443,6 +456,7 @@ export const useWorkspace = defineStore("workspace", () => {
   }
   create("demo", examples[0].name, examples[0].sql);
   return {
+    dirtyTab,
     canDesign,
     showComments,
     toggleComments,

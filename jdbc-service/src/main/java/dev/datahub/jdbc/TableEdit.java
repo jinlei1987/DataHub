@@ -13,7 +13,7 @@ final class TableEdit {
     static final ObjectMapper JSON = new ObjectMapper();
 
     // 只在客户端使用行摘要做乐观并发检查，写入时仍以锁定的数据库原行作准。
-    static String version(List<String> row) {
+    static String version(List<?> row) {
         try {
             return HexFormat.of()
                     .formatHex(
@@ -46,10 +46,17 @@ final class TableEdit {
                         }
                 }
             }
+            boolean schema = req.path("kind").asText().equals("schema");
+            if (schema && tab.mysql()) SchemaEdit.prepareMysql(db, tab, !preview);
             tab.verify(db, true);
             var fields = ColumnInfo.describe(db, tab);
             if (fields.isEmpty() || fields.size() > 128)
                 throw new IllegalArgumentException("无法获取完整表定义");
+            if (schema) {
+                var change = SchemaEdit.execute(db, tab, fields, req, preview, restore);
+                if (transactional) db.commit();
+                return change;
+            }
             if (!preview) checkDefinition(fields, req, restore);
             var result =
                     cell
@@ -179,7 +186,7 @@ final class TableEdit {
         return Map.of("written", 1);
     }
 
-    private static void checkName(List<ColumnInfo> fields, String name) {
+    static void checkName(List<ColumnInfo> fields, String name) {
         if (!name.matches("[\\p{L}_][\\p{L}_0-9]{0,62}")
                 || name.getBytes(StandardCharsets.UTF_8).length > 63
                 || fields.stream().anyMatch(f -> f.name().equalsIgnoreCase(name)))

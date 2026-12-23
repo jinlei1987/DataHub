@@ -15,6 +15,7 @@ import { useWorkspace } from "../stores/workspace";
 const labels = {
   cell: "数据修改",
   rename: "字段改名",
+  schema: "字段定义修改（恢复不删除新增列）",
   comment: "注释修改",
   add: "新增字段",
 };

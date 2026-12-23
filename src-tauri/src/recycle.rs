@@ -162,7 +162,10 @@ impl Service {
                 .map(|s| {
                     if let Some(change) = s.edit {
                         row["kind"] = change["kind"].clone();
-                        if change["kind"] == "add" {
+                        if change["addOnly"] == true {
+                            row["kind"] = Value::String("add".into());
+                        }
+                        if row["kind"] == "add" {
                             row["previousFields"] = Value::Array(
                                 change["definition"]
                                     .as_array()

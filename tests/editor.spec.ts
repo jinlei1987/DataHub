@@ -55,6 +55,19 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
               return {
                 object: result.object,
                 fields: result.fields,
+                types: ["VARCHAR", "TEXT", "INTEGER"],
+                schemaVersion: "version",
+                definitions: result.fields.map((f, i) => ({
+                  ...f,
+                  type: f.type.toUpperCase(),
+                  suffix: "",
+                  length: null,
+                  scale: null,
+                  locked: i === 2 ? "敏感字段只读" : "",
+                  defaultMode: "none",
+                  defaultValue: "",
+                  comment: f.comment ?? "",
+                })),
                 design: true,
                 rows: [],
                 columns: [],
@@ -111,9 +124,8 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
   expect(await requests()).toEqual(["describe"]);
   await page.getByLabel("搜索字段").fill("商品");
   await expect(page.locator(".structure tbody tr")).toHaveCount(1);
-  await page.getByText("编辑注释").click();
-  await expect(page.getByPlaceholder("新值")).toHaveValue("商品名称");
-  await page.locator(".ant-modal-close").click();
+  await expect(page.getByLabel("注释 2")).toHaveValue("商品名称");
+  await page.getByLabel("注释 2").fill("商品标题");
   await page.getByText("打开数据").click();
   await noEditor();
   await page.keyboard.press("ControlOrMeta+Enter");
@@ -122,6 +134,10 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
   await page.locator(".resultbar").getByText("设计表").click();
   await expect(page.locator(".designer")).toBeVisible();
   await expect(page.getByLabel("搜索字段")).toHaveValue("商品");
+  await expect(page.getByLabel("注释 2")).toHaveValue("商品标题");
+  await page.getByLabel("注释 2").fill("商品名称");
+  await page.getByLabel("搜索字段").fill("");
+  await expect(page.getByLabel("注释 3")).toBeDisabled();
   await expect(page.locator(".tab")).toHaveCount(4);
   await page.getByText("打开数据").click();
   expect(await requests()).toEqual(["describe", "query"]);
@@ -188,6 +204,20 @@ test("MySQL 设计表全高、只查结构，刷新和重新打开时不执行 S
       primary: i === 0,
       nullable: [4, 7, 9, 10, 11].includes(i),
     }));
+    const definitions = fields.map((f, i) => ({
+      ...f,
+      type: f.type.split(/[ (]/)[0].toUpperCase(),
+      length:
+        f.type.startsWith("varchar") || f.type.startsWith("decimal")
+          ? Number(f.type.match(/[0-9]+/)![0])
+          : null,
+      scale: f.type.startsWith("decimal") ? 2 : null,
+      suffix: f.type.includes("unsigned") ? " UNSIGNED" : "",
+      defaultMode: i === 12 ? "now" : "none",
+      defaultValue: i === 12 ? "CURRENT_TIMESTAMP" : "",
+      locked: "",
+    }));
+    let pending: any[] = [];
     const calls: string[] = [];
     Object.assign(window, {
       isTauri: true,
@@ -214,22 +244,37 @@ test("MySQL 设计表全高、只查结构，刷新和重新打开时不执行 S
             };
           if (
             cmd === "edit_preview" &&
-            args.change.kind === "rename" &&
-            args.change.column === "order_no" &&
-            args.change.value === "order_code" &&
+            args.change.kind === "schema" &&
+            args.change.version === "v1" &&
             args.change.table === "sales_orders"
-          )
+          ) {
+            pending = args.change.edits;
+            if (
+              pending.length !== 3 ||
+              pending[0].name !== "order_code" ||
+              pending[0].length !== 80 ||
+              pending[0].comment !== "平台订单号" ||
+              pending[1].type !== "INT" ||
+              pending[2].scale !== 3 ||
+              pending[2].nullable !== true ||
+              pending[2].defaultValue !== "0.00"
+            )
+              throw Error("变更集合错误");
             return {
               token: "design-preview",
-              sql: "ALTER TABLE sales_orders RENAME COLUMN order_no TO order_code",
-              old: "order_no",
+              sql: "ALTER TABLE sales_orders CHANGE COLUMN order_no order_code VARCHAR(80) NOT NULL COMMENT '平台订单号', CHANGE COLUMN status status INT NOT NULL, CHANGE COLUMN amount amount DECIMAL(18,3) NULL DEFAULT 0.00",
             };
+          }
           if (
             cmd === "edit_apply" &&
             args.token === "design-preview" &&
             args.password === "sample"
           ) {
-            fields[1].name = "order_code";
+            for (const edit of pending)
+              Object.assign(
+                definitions.find((f) => f.name === edit.original)!,
+                edit,
+              );
             return;
           }
           if (cmd === "execute") {
@@ -238,6 +283,17 @@ test("MySQL 设计表全高、只查结构，刷新和重新打开时不执行 S
               throw Error("禁止读业务行");
             return {
               object: "sales_orders",
+              definitions: structuredClone(definitions),
+              schemaVersion: "v1",
+              types: [
+                "INT",
+                "TINYINT",
+                "BIGINT",
+                "VARCHAR",
+                "TEXT",
+                "DECIMAL",
+                "DATETIME",
+              ],
               fields,
               columns: [],
               rows: [],
@@ -274,19 +330,38 @@ test("MySQL 设计表全高、只查结构，刷新和重新打开时不执行 S
     path: ".test-results/design-dark.png",
     animations: "disabled",
   });
-  await page
-    .locator(".structure tbody tr")
-    .nth(1)
-    .locator("td")
-    .nth(1)
-    .dblclick();
-  await expect(page.getByPlaceholder("新字段名")).toHaveValue("order_no");
-  await page.getByPlaceholder("新字段名").fill("order_code");
-  await page.getByText("预览 SQL").click();
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  await expect(field("允许空 1")).toBeDisabled();
+  await field("字段名 2").fill("order_code");
+  await field("长度或精度 2").fill("80");
+  await field("注释 2").fill("平台订单号");
+  await field("类型 4").selectOption("INT");
+  await field("小数位 6").fill("3");
+  await field("允许空 6").check();
+  await field("默认值类型 6").selectOption("constant");
+  await field("默认值 6").fill("0.00");
+  await expect(page.locator(".tab.active .edited")).toBeVisible();
+  await page.getByTitle("刷新表结构").click();
+  await expect(page.getByText("放弃未保存的修改并刷新？")).toBeVisible();
+  await page.locator(".ant-modal-confirm .ant-btn-default").click();
+  await page.locator(".ant-modal").waitFor({ state: "hidden" });
+  await page.screenshot({
+    path: ".test-results/field-changes.png",
+    animations: "disabled",
+  });
+  await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByText(/ALTER TABLE sales_orders/)).toBeVisible();
+  await expect(page.locator(".ant-modal")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".ant-modal-mask")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".ant-modal .ant-btn-primary")).toBeDisabled();
+  await page.screenshot({
+    path: ".test-results/field-preview.png",
+    animations: "disabled",
+  });
   await page.getByPlaceholder("当前连接密码").fill("sample");
   await page.getByText("验证密码并提交").click();
-  await expect(page.locator(".structure tbody")).toContainText("order_code");
+  await expect(field("字段名 2")).toHaveValue("order_code");
+  await expect(page.locator(".tab.active .edited")).toHaveCount(0);
   await page.locator(".ant-modal").waitFor({ state: "hidden" });
   await page.locator(".tab.active .close").click();
   await expect(page.locator(".monaco-editor .view-lines")).toContainText(

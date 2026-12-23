@@ -1,3 +1,4 @@
+import type { Definition } from "./schema";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 export const desktop = isTauri();
 export const engines = {
@@ -40,6 +41,9 @@ export interface Field {
   editable: boolean;
 }
 export interface Result {
+  definitions?: Definition[];
+  schemaVersion?: string;
+  types?: string[];
   comments?: string[];
   originals?: string[];
   fields?: Field[];

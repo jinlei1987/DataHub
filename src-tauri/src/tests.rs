@@ -489,6 +489,7 @@ async fn editor_cycle() {
             .position(|r| r[0] == "1")
             .unwrap();
         let change = |kind: &str, column: &str, value: &str| edit::Change {
+            edits: vec![],
             kind: kind.into(),
             table: before["object"].as_str().unwrap().into(),
             column: column.into(),
@@ -764,4 +765,103 @@ async fn custom_driver_connection() {
         assert_eq!(result["rows"][0][0], "42");
         std::fs::remove_dir_all(temp).unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "仅使用 dev-transfer-mysql 和 dev-transfer-pg 隔离表验证结构批量编辑"]
+async fn schema_cycle() {
+    let svc = service();
+    svc.db.init().unwrap();
+    svc.db.init_bin().unwrap();
+    svc.bin.vault.init_key(&[56; 32]).unwrap();
+    let run = env::var("DATAHUB_RUN_ID").unwrap();
+    assert!(run.len() == 11 && run.chars().all(|c| c.is_ascii_alphanumeric()));
+    for (kind, port, var) in [
+        ("mysql", 23306, "DATAHUB_TRANSFER_MYSQL"),
+        ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
+    ] {
+        let mut p = profile(kind, port);
+        p.database = "transfer_lab".into();
+        p.username = "transfer_lab".into();
+        let id = svc.db.insert(&p, None).unwrap();
+        let pass = env::var(var).unwrap();
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), pass.clone());
+        let table = format!(
+            "{}dh_edit_{run}",
+            if kind == "mysql" { "" } else { "public." }
+        );
+        let describe = async || svc.run(&p, &pass, "describe", &table).await.unwrap();
+        let old = describe().await;
+        let name = json!({"original":"label","name":"item_name","type":"VARCHAR","length":150,"scale":null,"nullable":true,"defaultMode":"constant","defaultValue":"","comment":"商品's \\备注"});
+        let price = json!({"original":"price","name":"price","type":"DECIMAL","length":14,"scale":3,"nullable":false,"defaultMode":"constant","defaultValue":"12.30","comment":"价格"});
+        let count = json!({"original":"","name":"count_col","type":"INTEGER","nullable":true,"defaultMode":"null","defaultValue":"","comment":"数量"});
+        let change = |items: Value| -> edit::Change {
+            serde_json::from_value(json!({"table":table,"kind":"schema","column":"批量修改","edits":items,"version":old["schemaVersion"]})).unwrap()
+        };
+        for (attr, v) in [
+            ("nullable", json!(false)),
+            ("length", json!(1)),
+            ("type", json!("TEXT;DROP")),
+            ("defaultMode", json!("function")),
+        ] {
+            let mut bad = name.clone();
+            bad[attr] = v;
+            assert!(svc.edit_preview(&id, change(json!([bad]))).await.is_err());
+        }
+        let mut add = count.clone();
+        if kind == "mysql" {
+            add["type"] = json!("INT");
+        }
+        let plan = svc
+            .edit_preview(&id, change(json!([name, price, add])))
+            .await
+            .unwrap();
+        assert!(plan["sql"].as_str().unwrap().contains("item_name"));
+        assert!(plan["sql"].as_str().unwrap().contains("DEFAULT NULL"));
+        let token = plan["token"].as_str().unwrap();
+        assert!(svc.edit_apply(token, "invalid").await.is_err());
+        svc.edit_apply(token, &pass).await.unwrap();
+        let after = describe().await;
+        assert_eq!(after["definitions"][2]["name"], "item_name");
+        assert_eq!(after["definitions"][2]["defaultMode"], "constant");
+        assert_eq!(after["definitions"][2]["defaultValue"], "");
+        assert_eq!(after["definitions"][3]["nullable"], false);
+        assert!(svc.edit_preview(&id, change(json!([price]))).await.is_err());
+        let item = svc.list_copies().unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        svc.recover(&item, true).await.unwrap();
+        let back = describe().await;
+        assert_eq!(back["definitions"][2], old["definitions"][2]);
+        assert_eq!(back["definitions"][3], old["definitions"][3]);
+        assert_eq!(back["definitions"][5]["name"], "count_col");
+        let wider = json!({"original":"count_col","name":"count_col","type":"BIGINT","nullable":true,"defaultMode":"constant","defaultValue":"42","comment":"件数"});
+        let stamp = json!({"original":"","name":"created_stamp","type":"TIMESTAMP","nullable":true,"defaultMode":"now","defaultValue":"CURRENT_TIMESTAMP","comment":"创建时间"});
+        let text = json!({"original":"label","name":"label","type":"TEXT","nullable":true,"defaultMode":"none","defaultValue":"","comment":"名称"});
+        let mut second = change(json!([wider, stamp, text]));
+        second.version = back["schemaVersion"].as_str().unwrap().to_owned();
+        let plan = svc.edit_preview(&id, second).await.unwrap();
+        svc.edit_apply(plan["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
+        let updated = describe().await;
+        assert_eq!(updated["definitions"][2]["type"], "TEXT");
+        assert_eq!(updated["definitions"][5]["type"], "BIGINT");
+        assert_eq!(updated["definitions"][5]["defaultValue"], "42");
+        assert_eq!(updated["definitions"][6]["defaultMode"], "now");
+        let item = svc.list_copies().unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        svc.recover(&item, true).await.unwrap();
+        let restored = describe().await;
+        assert_eq!(restored["definitions"][2], back["definitions"][2]);
+        assert_eq!(restored["definitions"][5], back["definitions"][5]);
+        assert_eq!(restored["definitions"][6], updated["definitions"][6]);
+    }
+    std::fs::remove_file(svc.db.0).unwrap();
 }

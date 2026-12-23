@@ -196,6 +196,12 @@ async function refresh() {
   if (!ws.saved.length) message.success("本地对象已刷新");
 }
 function editConnection(c: Connection) {
+  if (
+    ws.tabs.some((t) => t.id === c.id && t.view === "design" && ws.dirtyTab(t))
+  ) {
+    message.warning("请先保存或撤销此连接的表结构修改");
+    return;
+  }
   editing.value = c;
   copying.value = false;
   driverReady.value = false;

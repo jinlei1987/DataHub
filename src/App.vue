@@ -52,6 +52,7 @@ const sidebar = ref(true),
   keys = ref(false),
   maximize = ref(false),
   main = ref<HTMLElement>();
+const designer = ref<InstanceType<typeof TableDesigner>>();
 const transfer = ref<InstanceType<typeof DataTransfer>>();
 const bin = ref<InstanceType<typeof RecycleBin>>();
 const engine = computed(() => typeOf(ws.current));
@@ -62,6 +63,7 @@ const shortcuts = [
   ["新建连接", "⌘ N"],
   ["新建查询", "⌘ T"],
   ["运行查询或选中内容", "⌘ Enter"],
+  ["预览并保存表结构", "⌘ S"],
   ["格式化 SQL", "⇧ ⌘ F"],
   ["切换侧边栏", "⌘ B"],
   ["执行历史", "⇧ ⌘ H"],
@@ -104,6 +106,7 @@ function keydown(e: KeyboardEvent) {
   else if (key === "w") ws.close(ws.active, e.shiftKey ? "all" : "current");
   else if (key === "b") sidebar.value = !sidebar.value;
   else if (key === "h" && e.shiftKey) historyOpen.value = true;
+  else if (key === "s" && ws.tab?.view === "design") designer.value?.save();
   else if (ws.tab?.view !== "query") return;
   else if (key === "f" && e.shiftKey && sql.value) editor.value?.formatQuery();
   else if (key === "enter") ws.run(editor.value?.selection());
@@ -184,7 +187,11 @@ onBeforeUnmount(() => {
         />
         <main ref="main">
           <WorkspaceTabs />
-          <TableDesigner v-if="ws.tab?.view === 'design'" :key="ws.active" />
+          <TableDesigner
+            ref="designer"
+            v-if="ws.tab?.view === 'design'"
+            :key="ws.active"
+          />
           <Results v-else-if="ws.tab?.view === 'data'" :key="ws.active" />
           <template v-else-if="ws.tab">
             <section class="toolbar">
