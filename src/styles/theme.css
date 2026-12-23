@@ -668,9 +668,12 @@ main,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--pad);
 }
-.fields label {
+.fields label,
+.fields .driver-field {
   display: grid;
-  gap: 5px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sm);
   color: var(--text);
   font-size: var(--font);
 }

@@ -96,11 +96,27 @@ test("预检、取消、拖入确认、测试、设默认和移除本机版本",
   const selected = page.locator(".driver-field .ant-select-selection-item");
   const create = () =>
     page.getByTitle("新建连接", { exact: true }).first().click();
-  const manage = () => page.getByText("管理驱动", { exact: true }).click();
+  const manage = () => page.getByRole("button", { name: "管理驱动" }).click();
   const manager = page.locator(".manager");
   const custom = manager.locator("article").filter({ hasText: "自定义" });
   await create();
-  await expect(selected).toContainText("内置");
+  await expect(selected).toHaveText("9.1.0 · 内置");
+  await expect(page.getByRole("button", { name: "管理驱动" })).toHaveText(
+    "管理",
+  );
+  await page.locator(".ant-modal").screenshot({
+    path: ".test-results/new-connection.png",
+    animations: "disabled",
+  });
+  await selected.click();
+  await expect(page.locator(".ant-select-item-option:visible")).toContainText(
+    "默认",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-select-item-option:visible")).toHaveCount(0);
+  await expect(selected).toHaveText("9.1.0 · 内置");
+  await selected.click();
+  await page.locator(".ant-select-item-option:visible").click();
   await manage();
   await manager.locator(".dropzone").click();
   await expect(manager).toContainText("chosen.jar");
@@ -118,7 +134,7 @@ test("预检、取消、拖入确认、测试、设默认和移除本机版本",
   await expect(custom.getByRole("button", { name: /移\s*除/ })).toBeDisabled();
   await page.screenshot({ path: ".test-results/drivers.png" });
   await custom.getByText("使用此版本").click();
-  await expect(selected).toContainText("8.0.33");
+  await expect(selected).toHaveText("8.0.33 · 自定义");
   await page
     .locator(".ant-modal:visible")
     .first()
@@ -126,7 +142,7 @@ test("预检、取消、拖入确认、测试、设默认和移除本机版本",
     .click();
   await expect(selected).toHaveCount(0);
   await create();
-  await expect(selected).toContainText("8.0.33");
+  await expect(selected).toHaveText("8.0.33 · 自定义");
   await page
     .locator(".ant-modal:visible")
     .first()
@@ -148,6 +164,7 @@ test("预检、取消、拖入确认、测试、设默认和移除本机版本",
 });
 
 test("原地编辑生产标签的连接，修改目标清空口令并重新验证", async ({ page }) => {
+  await page.getByTitle("深色模式").click();
   await page.getByTitle("订单库").click({ button: "right" });
   await page
     .locator(".context-actions .ant-menu-item")
@@ -156,6 +173,10 @@ test("原地编辑生产标签的连接，修改目标清空口令并重新验�
   await expect(page.locator(".driver-field")).toContainText("内置");
   await expect(page.locator(".ant-modal-title")).toHaveText("编辑连接 · MySQL");
   await expect(page.locator(".kinds button")).toHaveCount(0);
+  await page.locator(".ant-modal").screenshot({
+    path: ".test-results/edit-dark.png",
+    animations: "disabled",
+  });
   const fields = page.locator(".fields");
   const password = fields.locator("input[type=password]");
   await expect(password).toHaveValue("");

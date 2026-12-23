@@ -465,15 +465,6 @@ defineExpose({ newConnection });
         />{{ engines[k][0] }}
       </button>
     </div>
-    <DriverManager
-      v-if="open && jdbc"
-      :key="form.kind"
-      v-model="form.driverId"
-      :kind="form.kind"
-      :use-default="!editing && !copying"
-      :disabled="pending"
-      @ready="driverReady = $event"
-    />
     <fieldset class="fields" :disabled="pending">
       <label
         >连接名称<a-input
@@ -499,7 +490,7 @@ defineExpose({ newConnection });
           :max="65535"
           :precision="0"
       /></label>
-      <label :class="{ 'field-wide': !hasServerField }"
+      <label :class="{ 'field-wide': !hasServerField && !jdbc }"
         >{{
           form.kind === "dm"
             ? "模式（可选）"
@@ -514,6 +505,16 @@ defineExpose({ newConnection });
           v-model:value="form.server"
           :placeholder="form.kind === 'mongo' ? 'admin' : 'GBASEDBTSERVER'"
       /></label>
+      <DriverManager
+        :wide="hasServerField"
+        v-if="open && jdbc"
+        :key="form.kind"
+        v-model="form.driverId"
+        :kind="form.kind"
+        :use-default="!editing && !copying"
+        :disabled="pending"
+        @ready="driverReady = $event"
+      />
       <label
         >用户名<a-input v-model:value="form.username" autocomplete="off"
       /></label>
@@ -549,7 +550,7 @@ defineExpose({ newConnection });
         !desktop
           ? "浏览器预览仅支持示例库，请使用桌面 App 连接。"
           : !available
-            ? "请在「管理驱动」中导入并选择此数据库的 JDBC 驱动。"
+            ? "请选择驱动版本，或点击「管理」导入 JDBC 驱动。"
             : hint ||
               (changedTarget
                 ? "请核对新目标并重新输入密码，保存后会清空旧结果，保留查询文本。"

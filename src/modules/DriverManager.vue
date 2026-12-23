@@ -6,7 +6,7 @@ import {
   Select as ASelect,
   message,
 } from "ant-design-vue";
-import { Upload, CheckCircle2, Settings2 } from "lucide-vue-next";
+import { Upload, CheckCircle2 } from "lucide-vue-next";
 import { api, desktop, engines, type Kind } from "../api/client";
 
 type Driver = {
@@ -23,6 +23,7 @@ const props = defineProps<{
   kind: Kind;
   modelValue?: string;
   useDefault: boolean;
+  wide: boolean;
   disabled: boolean;
 }>();
 const emit = defineEmits<{
@@ -50,11 +51,21 @@ const options = computed(() =>
   catalog.value.items.map((d) => ({
     value: d.id || "builtin",
     label: driverLabel(d),
+    summary: [d.version, d.id ? "自定义" : "内置", d.missing ? "文件缺失" : ""]
+      .filter(Boolean)
+      .join(" · "),
     disabled: d.missing,
   })),
 );
 let disposed = false,
   unlisten: (() => void) | undefined;
+const dropdownOpen = ref(false);
+function closeDropdown(event: KeyboardEvent) {
+  if (!dropdownOpen.value) return;
+  // 先收起版本列表，避免同一次 Esc 继续关闭整个连接窗口。
+  event.stopPropagation();
+  dropdownOpen.value = false;
+}
 function choose(id: string | undefined) {
   selected.value = id;
   emit("update:modelValue", id ?? "");
@@ -167,21 +178,35 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div class="driver-field">
-    <span>驱动版本</span>
+  <div
+    class="driver-field"
+    @keydown.esc.capture="closeDropdown"
+    :class="{ 'field-wide': wide }"
+  >
+    <div class="driver-heading">
+      <span>驱动版本</span>
+      <button
+        type="button"
+        aria-label="管理驱动"
+        :disabled="disabled || !desktop"
+        @click="open = true"
+      >
+        管理
+      </button>
+    </div>
     <a-select
       aria-label="驱动版本"
       :placeholder="
         busy ? '读取驱动…' : desktop ? '请选择或导入驱动' : '桌面端可用'
       "
       :disabled="disabled || busy || !options.length"
+      :open="dropdownOpen"
+      @dropdown-visible-change="dropdownOpen = $event"
+      option-label-prop="summary"
       :options="options"
       :value="selected === undefined ? undefined : selected || 'builtin'"
       @change="(v) => choose(v === 'builtin' ? '' : String(v))"
     />
-    <a-button :disabled="disabled || !desktop" @click="open = true"
-      ><Settings2 />管理驱动</a-button
-    >
   </div>
   <a-modal
     :open="open"
@@ -300,19 +325,26 @@ onUnmounted(() => {
   </a-modal>
 </template>
 <style scoped>
-.driver-field {
+.driver-heading {
   display: flex;
   align-items: center;
-  gap: var(--gap);
-  margin-top: var(--pad);
-  color: var(--text);
-  font-size: var(--font);
+  justify-content: space-between;
+}
+.driver-heading button {
+  height: auto;
+  padding: 0;
+  color: var(--accent);
+  font-size: var(--small);
+}
+.driver-heading button:not(:disabled):hover {
+  background: transparent;
+  color: var(--accent);
+  text-decoration: underline;
 }
 .driver-field .ant-select {
   min-width: 0;
-  flex: 1;
+  width: 100%;
 }
-.driver-field button,
 .entry strong,
 .dropzone {
   display: flex;

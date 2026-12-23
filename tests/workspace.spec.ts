@@ -199,8 +199,27 @@ test("所有数据库连接的用户名和密码都左右并排", async ({ page 
       const extra = await rect(5);
       expect(extra.y, name).toBe(db.y);
       expect(extra.x, name).toBe(pass.x);
-    } else {
+    } else if (name === "Redis") {
       expect(db.width, name).toBeGreaterThan(user.width + pass.width);
+    }
+    const driver = dialog.locator(".driver-field");
+    if (["Redis", "MongoDB"].includes(name)) {
+      await expect(driver).toHaveCount(0);
+    } else {
+      const pos = (await driver.boundingBox())!;
+      expect(pos.y + pos.height, name).toBeLessThan(user.y);
+      if (name === "GBase 8s") {
+        expect(pos.y, name).toBeGreaterThan(db.y + db.height);
+        expect(pos.width, name).toBeGreaterThan(user.width + pass.width);
+      } else {
+        expect(pos.x, name).toBe(pass.x);
+        expect(pos.y, name).toBe(db.y);
+        expect(pos.width, name).toBe(db.width);
+        const dropdown = (await driver.locator(".ant-select").boundingBox())!;
+        const input = (await fields.nth(4).locator("input").boundingBox())!;
+        expect(dropdown.y, name).toBe(input.y);
+        expect(dropdown.height, name).toBe(input.height);
+      }
     }
     if (name === "MySQL")
       await dialog.screenshot({
