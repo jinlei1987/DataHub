@@ -6,6 +6,7 @@
 <p align="center">
   <a href="#下载安装">下载 v0.7.2</a> ·
   <a href="docs/guide.md">使用指南</a> ·
+  <a href="docs/plan.md">运维工作台计划</a> ·
   <a href="https://github.com/jinlei1987/DataHub/issues">反馈问题</a> ·
   <a href="#投币支持">投币支持</a>
 </p>
@@ -15,6 +16,10 @@
 **装好就能试用，无需部署 DataHub 服务端。** 内置零售示例可以离线运行。连接自己的数据库时，客户端从本机直连目标实例。安装包自带 Java 17 运行时，无需另装 JDK 或 Docker。
 
 ![在零售示例中查询订单，结果表头同时显示字段名和注释](docs/screenshots/query.png)
+
+> **开发中 · OpsHub 项目运维工作台**
+>
+> 下一阶段会把数据库、SSH 终端、Docker 和大模型对话放进同一个项目。切换环境就能找到对应资源，日志和查询结果由你决定是否分享给模型。这些功能尚未包含在 v0.7.2，详见[开发计划与验收场景](docs/plan.md)。
 
 ## 下载安装
 
