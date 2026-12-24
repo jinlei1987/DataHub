@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
+mod bastion;
 mod bin_store;
 mod credentials;
 mod drivers;
 mod edit;
 mod model;
+mod ops;
 mod recycle;
 mod redis_value;
 mod repository;
@@ -28,7 +30,7 @@ fn inventory(service: State<Service>) -> Result<Value, String> {
         .filter(|k| service.root.join("drivers").join(k).is_dir())
         .chain(["redis", "mongo"])
         .collect();
-    Ok(json!({"profiles":service.db.list()?,"drivers":drivers}))
+    Ok(json!({"profiles":service.db.list()?,"drivers":drivers,"ops":service.db.ops_inventory()?}))
 }
 #[tauri::command]
 async fn test_connection(
@@ -60,19 +62,22 @@ async fn update_connection(
 }
 #[tauri::command]
 async fn save_connection(
+    project: String,
     profile: Profile,
     password: String,
     remember: bool,
     service: State<'_, Service>,
 ) -> Result<String, String> {
+    service.db.require_project(&project)?;
     service.run(&profile, &password, "test", "").await?;
     let _lease = service.drivers.access.read().await;
     if JDBC.contains(&profile.kind.as_str()) {
         service.resolve_driver(&profile)?;
     }
-    let id = service
-        .db
-        .insert(&profile, remember.then_some(password.as_str()))?;
+    let id =
+        service
+            .db
+            .insert_project(&profile, remember.then_some(password.as_str()), &project)?;
     service
         .sessions
         .lock()
@@ -330,8 +335,13 @@ fn main() {
                 .try_lock()
                 .map_err(|_| std::io::Error::other("工作区已被使用，请先退出另一实例"))?;
             app.manage(lease);
+            let _ = bastion::DIRECTORY.set(dir.clone());
             let db = Repository(dir.join("workspace.sqlite"));
             db.init()?;
+            db.init_ops().map_err(std::io::Error::other)?;
+            app.manage(ops::Sessions::default());
+            app.manage(ops::managed::Links::default());
+            app.manage(ops::managed::Tested::default());
             db.init_bin().map_err(std::io::Error::other)?;
             app.manage(Service {
                 transfer: Default::default(),
@@ -371,6 +381,24 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bastion::bastion_sessions,
+            ops::project_save,
+            ops::project_link,
+            ops::asset_save,
+            ops::model_request,
+            ops::docker_request,
+            ops::managed::ssh_test,
+            ops::files::ssh_files,
+            ops::tools::ssh_monitor,
+            ops::tools::ssh_batch,
+            ops::tools::ssh_book,
+            ops::managed::ssh_connect,
+            ops::managed::ssh_key_file,
+            ops::managed::ssh_interact,
+            ops::ssh::ssh_open,
+            ops::ssh::ssh_input,
+            ops::ssh::ssh_resize,
+            ops::ssh::ssh_close,
             drivers::driver_list,
             drivers::driver_inspect,
             drivers::driver_import,
@@ -403,7 +431,7 @@ fn main() {
             cancel
         ])
         .build(tauri::generate_context!())
-        .expect("DataHub 启动失败")
+        .expect("OpsHub 启动失败")
         .run(|_, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if !workspace::can_leave() {

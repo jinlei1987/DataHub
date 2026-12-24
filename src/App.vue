@@ -20,7 +20,10 @@ import {
   X,
   ShieldCheck,
   Table2,
-  Command,
+  Keyboard,
+  Undo2,
+  FolderKanban,
+  Sparkles,
   ArrowUpRight,
   CheckCircle2,
   CircleAlert,
@@ -39,6 +42,7 @@ import { useWorkspace } from "./stores/workspace";
 import { message } from "ant-design-vue";
 import { api, desktop, titleOf, typeOf, names } from "./api/client";
 import DataTransfer from "./modules/DataTransfer.vue";
+import { OBJECT_TYPES } from "./modules/object-types";
 import WorkspaceTabs from "./modules/WorkspaceTabs.vue";
 import Connections from "./modules/Connections.vue";
 import RecycleBin from "./modules/RecycleBin.vue";
@@ -48,6 +52,13 @@ import Results from "./modules/Results.vue";
 import TableDesigner from "./modules/TableDesigner.vue";
 import SqlEditor, { releaseModels } from "./components/SqlEditor.vue";
 import { version } from "../package.json";
+import icon from "../src-tauri/icons/opshub.svg";
+import { useOps } from "./stores/ops";
+import { mask } from "./api/privacy";
+import OpsPanel from "./modules/ops/OpsPanel.vue";
+import OpsForms from "./modules/ops/OpsForms.vue";
+import "./styles/ops.css";
+const hub = useOps();
 const ws = useWorkspace(),
   editor = ref<InstanceType<typeof SqlEditor>>(),
   side = ref<InstanceType<typeof Connections>>();
@@ -60,7 +71,7 @@ const sidebar = ref(true),
   historyOpen = ref(false),
   keys = ref(false),
   maximize = ref(false),
-  main = ref<HTMLElement>();
+  region = ref<HTMLElement>();
 const designer = ref<InstanceType<typeof TableDesigner>>();
 const transfer = ref<InstanceType<typeof DataTransfer>>();
 const bin = ref<InstanceType<typeof RecycleBin>>();
@@ -69,7 +80,7 @@ const sql = computed(() => !["mongo", "redis"].includes(engine.value));
 const width = ref(Number(localStorage.getItem("sidebar-width")) || 248),
   ratio = ref(Number(localStorage.getItem("editor-height")) || 39);
 const shortcuts = [
-  ["新建连接", shortcut("⌘ N")],
+  ["新建连接 / 在 AI 中心添加模型服务", shortcut("⌘ N")],
   ["新建查询", shortcut("⌘ T")],
   ["运行查询或选中内容", shortcut("⌘ Enter")],
   ["预览并保存表结构", shortcut("⌘ S")],
@@ -82,15 +93,20 @@ const shortcuts = [
 ];
 function drag(event: PointerEvent, orientation: string) {
   const target = event.currentTarget as HTMLElement,
-    box = main.value!.getBoundingClientRect();
+    box = region.value?.getBoundingClientRect();
+  const startWidth = width.value,
+    startX = event.clientX;
   target.setPointerCapture(event.pointerId);
   target.onpointermove = (e) => {
     if (orientation === "vertical") {
-      width.value = Math.max(202, Math.min(400, e.clientX));
-    } else {
+      width.value = Math.max(
+        202,
+        Math.min(400, startWidth + e.clientX - startX),
+      );
+    } else if (box?.height) {
       ratio.value = Math.max(
         18,
-        Math.min(72, ((e.clientY - box.top - 85) * 100) / (box.height - 85)),
+        Math.min(72, ((e.clientY - box.top) * 100) / box.height),
       );
     }
   };
@@ -101,7 +117,7 @@ function drag(event: PointerEvent, orientation: string) {
   };
 }
 function openQuery() {
-  ws.create(ws.current.id);
+  ws.newQuery();
 }
 const historyText = ref(""),
   historyStatus = ref("all");
@@ -117,7 +133,10 @@ const historyRows = computed(() =>
   ),
 );
 const dirty = computed(
-  () => ws.tabs.some((t) => ws.dirtyTab(t) || !!t.running) || ws.pendingModal,
+  () =>
+    !!hub.live.length ||
+    ws.tabs.some((t) => ws.dirtyTab(t) || !!t.running) ||
+    ws.pendingModal,
 );
 if (desktop)
   watch(dirty, (v) => {
@@ -147,12 +166,25 @@ const blocked = () =>
   );
 function keydown(e: KeyboardEvent) {
   if (!(e.metaKey || e.ctrlKey) || blocked()) return;
+  if (
+    e.ctrlKey &&
+    hub.selected?.kind === "ssh" &&
+    (e.target as HTMLElement)?.closest(".xterm")
+  )
+    return;
   const key = e.key.toLowerCase();
-  if (key === "n") side.value?.newConnection();
+  if (hub.ai && ["n", "t", "h"].includes(key)) {
+    if (key !== "n") return;
+    hub.edit("model");
+  } else if (key === "n") side.value?.newConnection();
   else if (key === "t") e.shiftKey ? ws.reopen() : openQuery();
-  else if (key === "w") ws.close(ws.active, e.shiftKey ? "all" : "current");
+  else if (key === "w" && hub.page) {
+    if (hub.selected) hub.close();
+    else if (ws.tab) ws.activateTab(ws.active);
+  } else if (key === "w") ws.close(ws.active, e.shiftKey ? "all" : "current");
   else if (key === "b") sidebar.value = !sidebar.value;
   else if (key === "h" && e.shiftKey) historyOpen.value = true;
+  else if (hub.page) return;
   else if (key === "s" && ws.tab?.view === "design") designer.value?.save();
   else if (ws.tab?.view !== "query") return;
   else if (key === "s" && sql.value) void file(true);
@@ -170,9 +202,22 @@ watch(
   (d) => (document.documentElement.dataset.mode = d ? "dark" : "light"),
   { immediate: true },
 );
+watch(
+  () => hub.project,
+  (p) => localStorage.setItem("ops-project", p),
+);
 let unlisten: (() => void) | undefined;
 onMounted(async () => {
-  ws.inventory();
+  const previous = localStorage.getItem("ops-project");
+  void ws.inventory().then(() => {
+    if (
+      previous &&
+      hub.projects.some((p) => p.id === previous) &&
+      !hub.page &&
+      !hub.project
+    )
+      hub.overview(previous);
+  });
   ws.run();
   window.addEventListener("keydown", keydown, true);
   if (desktop) {
@@ -180,7 +225,10 @@ onMounted(async () => {
     unlisten = await listen<string>("tab-action", ({ payload }) => {
       if (blocked()) return;
       if (payload === "restore") ws.reopen();
-      else ws.close(ws.active, payload === "all" ? "all" : "current");
+      else if (hub.page) {
+        if (hub.selected) hub.close();
+        else if (ws.tab) ws.activateTab(ws.active);
+      } else ws.close(ws.active, payload === "all" ? "all" : "current");
     }).catch(() => undefined);
   }
 });
@@ -203,33 +251,49 @@ onBeforeUnmount(() => {
       :style="{ '--side': width + 'px', '--split': ratio + '%' }"
     >
       <header class="top" data-tauri-drag-region>
-        <button
-          :title="shortcut('切换侧边栏 ⌘ B')"
-          :aria-expanded="sidebar"
-          aria-controls="connection-sidebar"
-          @click="sidebar = !sidebar"
+        <div
+          class="title-side"
+          :class="{ compact: !sidebar }"
+          data-tauri-drag-region
         >
-          <PanelLeft />
-        </button>
-        <span class="rule" /><button @click="openQuery">
-          <FileCode2 />新建查询
-        </button>
-        <button @click="transfer?.show()"><ArrowRightLeft />数据传输</button>
-        <div class="spacer" data-tauri-drag-region />
-        <button @click="bin?.show()"><Trash2 />回收站</button
-        ><button @click="historyOpen = true"><History />历史记录</button
-        ><button title="快捷键" @click="keys = true"><Command /></button>
-        <button :title="ws.dark ? '浅色模式' : '深色模式'" @click="ws.theme">
-          <component :is="ws.dark ? Sun : Moon" />
-        </button>
-        <span class="rule" /><button
-          class="primary"
-          @click="side?.newConnection()"
-        >
-          <Plus />新建连接
-        </button>
+          <strong class="brand" data-tauri-drag-region
+            ><img :src="icon" alt="" draggable="false" />OpsHub</strong
+          >
+          <button
+            :title="shortcut('切换侧边栏 ⌘ B')"
+            :aria-expanded="sidebar"
+            aria-controls="connection-sidebar"
+            @click="sidebar = !sidebar"
+          >
+            <PanelLeft />
+          </button>
+        </div>
+        <WorkspaceTabs />
       </header>
       <div class="body">
+        <nav class="space-rail" aria-label="主导航">
+          <button
+            title="项目空间"
+            aria-label="项目空间"
+            :aria-pressed="!hub.ai"
+            @click="hub.overview()"
+          >
+            <FolderKanban />
+          </button>
+          <button
+            title="AI 中心"
+            aria-label="AI 中心"
+            :aria-pressed="hub.ai"
+            @click="hub.modelCenter()"
+          >
+            <Sparkles />
+          </button>
+          <div class="spacer" />
+          <button title="快捷键" @click="keys = true"><Keyboard /></button>
+          <button :title="ws.dark ? '浅色模式' : '深色模式'" @click="ws.theme">
+            <component :is="ws.dark ? Sun : Moon" />
+          </button>
+        </nav>
         <Connections
           :visible="sidebar"
           ref="side"
@@ -240,176 +304,248 @@ onBeforeUnmount(() => {
           class="divider y"
           @pointerdown="drag($event, 'vertical')"
         />
-        <main ref="main">
-          <WorkspaceTabs />
-          <TableDesigner
-            ref="designer"
-            v-if="ws.tab?.view === 'design'"
-            :key="ws.active"
-          />
-          <Results v-else-if="ws.tab?.view === 'data'" :key="ws.active" />
-          <template v-else-if="ws.tab">
-            <section class="toolbar">
-              <button
-                class="play"
-                @click="ws.run(editor?.selection())"
-                :disabled="!!ws.tab.running"
-              >
-                <Play fill="currentColor" />运行<kbd>{{ shortcut("⌘ ↵") }}</kbd>
-              </button>
-              <button
-                title="停止查询"
-                @click="ws.cancel()"
-                :disabled="!ws.tab.running"
-              >
-                <Square fill="currentColor" />
-              </button>
-              <span class="rule" />
-              <button
-                v-if="sql"
-                title="格式化 SQL"
-                @click="editor?.formatQuery()"
-              >
-                <ListFilter />格式化
-              </button>
-              <button
-                v-if="sql && desktop"
-                :title="shortcut('打开 SQL 文件 ⌘ O')"
-                @click="file(false)"
-              >
-                打开
-              </button>
-              <button
-                v-if="sql && desktop"
-                :title="shortcut('保存 SQL 文件 ⌘ S')"
-                @click="file(true)"
-              >
-                保存
-              </button>
-              <button
-                v-if="sql"
-                :title="shortcut('运行当前语句 ⇧ ⌘ ↵')"
-                @click="editor?.currentStatement()"
-              >
-                当前语句</button
-              ><ScriptRunner
-                v-if="ws.catalogs[ws.tab.id]?.paging"
-                :key="ws.active"
-              /><span class="spacer" />
-              <span class="muted" v-if="!sql">{{
-                engine === "redis"
-                  ? "SCAN 模式或 DEL 键名"
-                  : "首行集合名，后续为 JSON 条件"
-              }}</span>
-              <Database class="database" />
-              <a-select
-                class="picker"
-                :value="ws.tab.id"
-                :bordered="false"
-                :dropdown-match-select-width="false"
-                title="在目标连接新建副本，不自动执行"
-                @change="(id) => ws.create(String(id), undefined, ws.tab?.text)"
-                :options="
-                  ws.connections
-                    .filter((c) => ws.catalogs[c.id])
-                    .map((c) => ({
-                      value: c.id,
-                      label:
-                        c.profile.name +
-                        ' / ' +
-                        (c.profile.database || titleOf(c)) +
-                        (c.id === 'demo'
-                          ? ''
-                          : ' · ' +
-                            c.profile.username +
-                            ' · ' +
-                            names[c.profile.env]),
-                    }))
-                "
-              />
-              <span class="read"
-                ><ShieldCheck />{{
-                  engine === "redis"
-                    ? "删除保护"
-                    : ws.canDesign &&
-                        ws.tab?.result?.versions &&
-                        ws.tab.result.fields?.some((f) => f.editable)
-                      ? "可编辑"
-                      : "只读预览"
-                }}</span
-              ><span class="rule" />
-              <button title="切换编辑器最大化" @click="maximize = !maximize">
-                <component :is="maximize ? Minimize2 : Maximize2" />
-              </button>
-            </section>
-            <section class="region" :class="{ maximize }">
-              <SqlEditor ref="editor" />
-              <div
-                v-show="!maximize"
-                class="divider x"
-                @pointerdown="drag($event, 'horizontal')"
-              >
-                <i />
+        <main>
+          <div
+            v-if="!hub.page"
+            class="db-actions"
+            role="toolbar"
+            aria-label="数据库操作"
+          >
+            <button @click="openQuery"><FileCode2 />新建查询</button>
+            <button @click="transfer?.show()">
+              <ArrowRightLeft />数据传输
+            </button>
+            <span class="spacer" /><button @click="bin?.show()">
+              <Trash2 />回收站
+            </button>
+            <button @click="historyOpen = true"><History />历史记录</button>
+            <span class="rule" /><button
+              class="primary"
+              title="新建连接"
+              @click="side?.newConnection()"
+            >
+              <Plus />新建连接
+            </button>
+          </div>
+
+          <OpsPanel @database="side?.newConnection()" />
+          <div v-show="!hub.page" class="db-space">
+            <section v-if="!ws.tab" class="workspace-empty">
+              <FileCode2 />
+              <h3>暂无打开的查询</h3>
+              <p class="muted">
+                从左侧选择对象，或在「{{
+                  ws.current.profile.name
+                }}」中新建查询。
+              </p>
+              <div class="actions">
+                <button class="primary" @click="ws.create(ws.current.id)">
+                  <Plus />新建查询
+                </button>
+                <button v-if="ws.closed.length" @click="ws.reopen()">
+                  <Undo2 />重新打开「{{ ws.closed[0].name }}」
+                </button>
               </div>
-              <Results v-show="!maximize" />
             </section>
-          </template>
+
+            <TableDesigner
+              ref="designer"
+              v-if="ws.tab?.view === 'design'"
+              :key="ws.active"
+            />
+            <Results v-else-if="ws.tab?.view === 'data'" :key="ws.active" />
+            <template v-else-if="ws.tab">
+              <section class="toolbar">
+                <button
+                  class="play"
+                  @click="ws.run(editor?.selection())"
+                  :disabled="!!ws.tab.running"
+                >
+                  <Play fill="currentColor" />运行<kbd>{{
+                    shortcut("⌘ ↵")
+                  }}</kbd>
+                </button>
+                <button
+                  title="停止查询"
+                  @click="ws.cancel()"
+                  :disabled="!ws.tab.running"
+                >
+                  <Square fill="currentColor" />
+                </button>
+                <span class="rule" />
+                <button
+                  v-if="sql"
+                  title="格式化 SQL"
+                  @click="editor?.formatQuery()"
+                >
+                  <ListFilter />格式化
+                </button>
+                <button
+                  v-if="sql && desktop"
+                  :title="shortcut('打开 SQL 文件 ⌘ O')"
+                  @click="file(false)"
+                >
+                  打开
+                </button>
+                <button
+                  v-if="sql && desktop"
+                  :title="shortcut('保存 SQL 文件 ⌘ S')"
+                  @click="file(true)"
+                >
+                  保存
+                </button>
+                <button
+                  v-if="sql"
+                  :title="shortcut('运行当前语句 ⇧ ⌘ ↵')"
+                  @click="editor?.currentStatement()"
+                >
+                  当前语句</button
+                ><ScriptRunner
+                  v-if="ws.catalogs[ws.tab.id]?.paging"
+                  :key="ws.active"
+                /><span class="spacer" />
+                <span class="muted" v-if="!sql">{{
+                  engine === "redis"
+                    ? "SCAN 模式或 DEL 键名"
+                    : "首行集合名，后续为 JSON 条件"
+                }}</span>
+                <Database class="database" />
+                <a-select
+                  class="picker"
+                  :value="ws.tab.id"
+                  :bordered="false"
+                  :dropdown-match-select-width="false"
+                  title="在目标连接新建副本，不自动执行"
+                  @change="
+                    (id) => ws.create(String(id), undefined, ws.tab?.text)
+                  "
+                  :options="
+                    ws.connections
+                      .filter((c) => ws.catalogs[c.id])
+                      .map((c) => ({
+                        value: c.id,
+                        label:
+                          c.profile.name +
+                          ' / ' +
+                          (c.profile.database || titleOf(c)) +
+                          (c.id === 'demo'
+                            ? ''
+                            : ' · ' +
+                              c.profile.username +
+                              ' · ' +
+                              names[c.profile.env]),
+                      }))
+                  "
+                />
+                <span class="read"
+                  ><ShieldCheck />{{
+                    engine === "redis"
+                      ? "删除保护"
+                      : ws.canDesign &&
+                          ws.tab?.result?.versions &&
+                          ws.tab.result.fields?.some((f) => f.editable)
+                        ? "可编辑"
+                        : "只读预览"
+                  }}</span
+                ><span class="rule" />
+                <button title="切换编辑器最大化" @click="maximize = !maximize">
+                  <component :is="maximize ? Minimize2 : Maximize2" />
+                </button>
+              </section>
+              <section ref="region" class="region" :class="{ maximize }">
+                <SqlEditor ref="editor" />
+                <div
+                  v-show="!maximize"
+                  class="divider x"
+                  @pointerdown="drag($event, 'horizontal')"
+                >
+                  <i />
+                </div>
+                <Results v-show="!maximize" />
+              </section>
+            </template>
+          </div>
         </main>
       </div>
       <footer class="status">
-        <i /><b>{{ ws.current.profile.name }}</b
-        ><span
-          >{{ titleOf(ws.current) }} ·
-          {{
-            ws.current.id === "demo"
-              ? "本地内存"
-              : names[ws.current.profile.env]
-          }}</span
+        <template v-if="hub.page"
+          ><b>{{
+            hub.ai
+              ? hub.selected
+                ? mask(hub.modelProjectName(hub.selected.project))
+                : "AI 中心"
+              : mask(hub.title)
+          }}</b>
+          <span v-if="hub.selected"
+            >{{ names[hub.selected.env] }} ·
+            {{ mask(hub.describe(hub.selected)) }}</span
+          >
+          <div class="spacer" />
+          <span>SSH 会话 {{ hub.live.length }}</span></template
         >
-        <div class="spacer" />
-        <template v-if="ws.tab && ws.tab.view !== 'query'">
-          <span>{{ ws.current.profile.database }}</span>
-          <span class="rule" />
-          <span>{{ ws.tab.view === "design" ? "表结构" : "表数据" }}</span>
-          <span v-if="ws.tab.running">正在加载</span>
-          <span v-else-if="ws.tab.error" class="failure">加载失败</span>
-          <span v-else-if="ws.tab.result"><Clock3 />{{ ws.tab.ms }} ms</span>
-        </template>
-        <template v-else-if="ws.tab">
-          <span v-if="ws.tab.running">正在查询</span>
-          <span
-            v-else-if="
-              ws.tab.result &&
-              (ws.tab.outdated || ws.tab.text !== ws.tab.executedDoc)
-            "
-            class="failure"
-            >{{
-              ws.tab.error
-                ? "查询失败 · 上次结果"
-                : ws.tab.outdated
-                  ? "结果可能已过期"
-                  : "SQL 已改动 · 上次结果"
-            }}
-            {{ ws.tab.executedAt }}</span
+        <template v-else>
+          <i /><b>{{ ws.current.profile.name }}</b
           ><span
-            v-else-if="ws.tab.ms"
-            :class="ws.tab.error ? 'failure' : 'success'"
-            ><component :is="ws.tab.error ? CircleAlert : CheckCircle2" />{{
-              ws.tab.error
-                ? "查询失败"
-                : ws.tab.outdated || ws.tab.executedDoc !== ws.tab.text
-                  ? "上次结果"
-                  : "执行成功"
+            >{{ titleOf(ws.current) }} ·
+            {{
+              ws.current.id === "demo"
+                ? "本地内存"
+                : names[ws.current.profile.env]
             }}</span
           >
-          <span v-if="ws.tab.ms"><Clock3 />{{ ws.tab.ms }} ms</span>
-          <span class="rule" />行 {{ editor?.cursor.lineNumber || 1 }}，列
-          {{ editor?.cursor.column || 1 }} <span>UTF-8</span
-          ><span>{{ sql ? "SQL" : engine === "redis" ? "SCAN" : "JSON" }}</span>
+          <div class="spacer" />
+          <template v-if="ws.tab && ws.tab.view !== 'query'">
+            <span>{{ ws.current.profile.database }}</span>
+            <span class="rule" />
+            <span>{{
+              ws.tab.view === "design"
+                ? "表结构"
+                : OBJECT_TYPES[ws.objectKind(ws.tab.id, ws.tab.object ?? "")]
+                    .title
+            }}</span>
+            <span v-if="ws.tab.running">正在加载</span>
+            <span v-else-if="ws.tab.error" class="failure">加载失败</span>
+            <span v-else-if="ws.tab.result"><Clock3 />{{ ws.tab.ms }} ms</span>
+          </template>
+          <template v-else-if="ws.tab">
+            <span v-if="ws.tab.running">正在查询</span>
+            <span
+              v-else-if="
+                ws.tab.result &&
+                (ws.tab.outdated || ws.tab.text !== ws.tab.executedDoc)
+              "
+              class="failure"
+              >{{
+                ws.tab.error
+                  ? "查询失败 · 上次结果"
+                  : ws.tab.outdated
+                    ? "结果可能已过期"
+                    : "SQL 已改动 · 上次结果"
+              }}
+              {{ ws.tab.executedAt }}</span
+            ><span
+              v-else-if="ws.tab.ms"
+              :class="ws.tab.error ? 'failure' : 'success'"
+              ><component :is="ws.tab.error ? CircleAlert : CheckCircle2" />{{
+                ws.tab.error
+                  ? "查询失败"
+                  : ws.tab.outdated || ws.tab.executedDoc !== ws.tab.text
+                    ? "上次结果"
+                    : "执行成功"
+              }}</span
+            >
+            <span v-if="ws.tab.ms"><Clock3 />{{ ws.tab.ms }} ms</span>
+            <span class="rule" />行 {{ editor?.cursor.lineNumber || 1 }}，列
+            {{ editor?.cursor.column || 1 }} <span>UTF-8</span
+            ><span>{{
+              sql ? "SQL" : engine === "redis" ? "SCAN" : "JSON"
+            }}</span>
+          </template>
         </template>
-        <span class="rule" /><span title="DataHub 版本">v{{ version }}</span>
+        <span class="rule" /><span title="OpsHub 版本">v{{ version }}</span>
       </footer>
     </div>
+    <OpsForms />
     <a-drawer
       title="执行历史"
       :open="historyOpen"

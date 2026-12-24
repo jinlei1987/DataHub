@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { targetLabel } from "../api/client";
 import { computed, reactive, ref } from "vue";
 import {
   Modal as AModal,
@@ -69,7 +70,7 @@ const selectedTables = ref<string[]>([]),
   creation = ref("");
 const sources = computed(() =>
   (ws.catalogs[ids.source]?.objects ?? []).filter(
-    (o) => !ws.catalogs[ids.source].views?.includes(o),
+    (o) => ws.objectKind(ids.source, o) === "table",
   ),
 );
 function addSelected() {
@@ -77,7 +78,9 @@ function addSelected() {
   const jobs = selectedTables.value.map((source) => {
     const name = source.split(".").at(-1);
     const matches = targets.objects.filter(
-      (o) => o.split(".").at(-1) === name && !targets.views?.includes(o),
+      (o) =>
+        o.split(".").at(-1) === name &&
+        ws.objectKind(ids.destination, o) === "table",
     );
     return {
       source,
@@ -218,6 +221,7 @@ function show(connection?: string, object?: string) {
     options.value.find((c) => c.value !== ids.source)?.value ?? ids.source;
   tables.source =
     object ?? (ws.tab?.id === ids.source ? (ws.tab.object ?? "") : "");
+  if (ws.objectKind(ids.source, tables.source) !== "table") tables.source = "";
   tables.destination = "";
 }
 defineExpose({ show });
@@ -345,7 +349,7 @@ async function submit() {
                 :options="
                   (ws.catalogs[ids[side]]?.objects ?? [])
                     .filter(
-                      (name) => !ws.catalogs[ids[side]]?.views?.includes(name),
+                      (name) => ws.objectKind(ids[side], name) === 'table',
                     )
                     .map((name) => ({
                       label: name,
@@ -373,8 +377,8 @@ async function submit() {
             </template>
             <small v-if="selected(side)"
               >{{ selected(side)?.profile.username }}@{{
-                selected(side)?.profile.host
-              }}:{{ selected(side)?.profile.port }}</small
+                targetLabel(selected(side)!.profile)
+              }}</small
             >
           </div>
         </template>

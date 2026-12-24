@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { targetLabel } from "../api/client";
 import { computed, ref, watch } from "vue";
 import {
   Drawer as ADrawer,
@@ -39,6 +40,9 @@ const keyword = ref("");
 const labels = {
   transfer: "传输核对",
   redisValue: "Redis 字符串修改",
+  design: "新增结构（保存定义，不自动移除）",
+  insert: "新增记录（保留提交副本，不自动删行）",
+  deleteRows: "删除记录",
   batch: "批量数据修改",
   cell: "数据修改",
   rename: "字段改名",
@@ -162,9 +166,7 @@ async function resolve() {
           profile.host
             ? (profile.username || "default") +
               "@" +
-              profile.host +
-              ":" +
-              profile.port +
+              targetLabel(profile) +
               " / "
             : ""
         }}{{ profile.database }}
@@ -172,7 +174,7 @@ async function resolve() {
       <template v-if="ws.danger?.key">
         <code>{{ ws.danger.key }}</code>
         <p>
-          将删除原键。DataHub 会先在本机保存并校验加密副本，保留 7
+          将删除原键。OpsHub 会先在本机保存并校验加密副本，保留 7
           天。备份或认证失败时停止删除。
         </p>
         <a-input-password
@@ -230,10 +232,16 @@ async function resolve() {
           >按主键核对目标表</a-button
         >{{ item.check }}</template
       >
-      <details v-if="item.previousFields">
-        <summary>原字段定义 · 不自动删列</summary>
+      <span v-if="item.kind === 'design' && item.diff?.length"
+        >组成字段 {{ mask(item.diff.join(" → ")) }}</span
+      >
+      <span v-if="item.kind === 'design' && !item.previousFields?.length"
+        >创建前无此表</span
+      >
+      <details v-if="item.previousFields?.length">
+        <summary>原字段定义 · 不自动移除</summary>
         <div v-for="f in item.previousFields" :key="f.name">
-          {{ f.name }} · {{ f.type }}
+          {{ mask(f.name) }} · {{ mask(f.type) }}
         </div>
       </details>
       <span
@@ -248,7 +256,12 @@ async function resolve() {
       >
       <div class="actions">
         <a-button
-          v-if="item.kind !== 'add' && item.kind !== 'transfer'"
+          v-if="
+            item.kind !== 'add' &&
+            item.kind !== 'transfer' &&
+            item.kind !== 'design' &&
+            item.kind !== 'insert'
+          "
           @click="choice = { item, restore: true }"
           ><Undo2 />恢复</a-button
         >
@@ -289,9 +302,11 @@ async function resolve() {
       <p>
         {{
           choice.restore
-            ? choice.item.kind
-              ? "将在核对当前记录或字段定义后恢复。成功后清除本机副本。"
-              : "仅在原键不存在时恢复，成功后清除本机副本。"
+            ? choice.item.kind === "deleteRows"
+              ? "只恢复到原表。若主键已存在或结构发生变化，整批停止，不覆盖现有数据。"
+              : choice.item.kind
+                ? "将在核对当前记录或字段定义后恢复。成功后清除本机副本。"
+                : "仅在原键不存在时恢复，成功后清除本机副本。"
             : "只清除本机副本，不影响数据库。此操作无法撤销。"
         }}
       </p>

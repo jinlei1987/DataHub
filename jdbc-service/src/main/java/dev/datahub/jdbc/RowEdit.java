@@ -173,7 +173,7 @@ final class RowEdit {
         }
     }
 
-    private static void bind(
+    static void bind(
             PreparedStatement ps, int pos, ColumnInfo f, String value, boolean mysql)
             throws SQLException {
         if (value == null) {

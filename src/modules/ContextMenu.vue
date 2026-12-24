@@ -6,9 +6,15 @@ const actions = shallowRef<Action[]>([]);
 const root = ref<HTMLElement>();
 const left = ref(0),
   top = ref(0);
-let anchor: Node | null = null;
+let anchor: Element | null = null;
+let origin: DOMRect | undefined;
 function scroll(e: Event) {
-  if (anchor && e.target instanceof Element && e.target.contains(anchor)) close();
+  if (!anchor || !(e.target instanceof Element) || !e.target.contains(anchor))
+    return;
+  // 表格选中高亮时内部单元格也会触发 scroll，只有菜单目标移动时才关闭。
+  const rect = anchor.getBoundingClientRect();
+  if (!anchor.isConnected || origin?.x !== rect.x || origin?.y !== rect.y)
+    close();
 }
 function close() {
   anchor = null;
@@ -27,7 +33,8 @@ function choose(index: number) {
   action.run();
 }
 async function show(e: MouseEvent, items: Action[]) {
-  anchor = e.currentTarget as Node;
+  anchor = e.currentTarget as Element;
+  origin = anchor.getBoundingClientRect();
   actions.value = items;
   left.value = e.clientX;
   top.value = e.clientY;

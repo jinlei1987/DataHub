@@ -27,7 +27,10 @@ pub async fn jdbc_payload(
 ) -> Result<Value> {
     let _lease = svc.drivers.access.read().await;
     let driver = svc.resolve_driver(p)?;
-    payload["profile"] = json!(p);
+    let mut target = p.clone();
+    target.port = p.resolved_port().await?;
+    target.bastion = None;
+    payload["profile"] = json!(target);
     payload["password"] = json!(password);
     payload["action"] = json!(action);
     if let Some(class) = driver.class {
@@ -124,9 +127,10 @@ pub async fn redis_request(p: &Profile, password: &str, action: &str, text: &str
 }
 
 pub async fn mongo_request(p: &Profile, password: &str, action: &str, text: &str) -> Result<Value> {
-    let mut options = ClientOptions::parse(format!("mongodb://{}:{}", p.host, p.port))
-        .await
-        .map_err(|_| "MongoDB 地址无效")?;
+    let mut options =
+        ClientOptions::parse(format!("mongodb://{}:{}", p.host, p.resolved_port().await?))
+            .await
+            .map_err(|_| "MongoDB 地址无效")?;
     options.direct_connection = Some(true);
     options.server_selection_timeout = Some(std::time::Duration::from_secs(5));
     if p.tls {
@@ -245,7 +249,7 @@ pub async fn redis_connection(
         "{}://{}:{}/{}",
         if p.tls { "rediss" } else { "redis" },
         p.host,
-        p.port,
+        p.resolved_port().await?,
         p.database
     ))
     .map_err(|_| "Redis 地址无效")?;

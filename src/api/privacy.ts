@@ -1,6 +1,7 @@
 import type { Result } from "./client";
 const secret =
   /password|passwd|passphrase|token|secret|api_?key|private_?key|credential|口令|密码|密钥|身份证|手机号/i;
+export const isSensitiveName = (name: string) => secret.test(name);
 export function mask(text: string) {
   return text
     .replace(/(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)/g, "$1********$2")

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { targetLabel } from "../api/client";
 import { ref, nextTick, computed, onBeforeUnmount } from "vue";
 import {
   Modal as AModal,
@@ -170,7 +171,7 @@ defineExpose({ save });
     <div class="review">
       <strong
         >{{ names[ws.current.profile.env] }} · {{ ws.current.profile.name }} ·
-        {{ ws.current.profile.host }}:{{ ws.current.profile.port }} /
+        {{ targetLabel(ws.current.profile) }} /
         {{ ws.current.profile.database }} / {{ ws.tab?.object }}</strong
       >
       <div class="diff">

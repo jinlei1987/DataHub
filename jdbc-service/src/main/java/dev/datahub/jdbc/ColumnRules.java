@@ -21,6 +21,10 @@ final class ColumnRules {
     }
 
     static ColumnSpec build(Table t, ColumnSpec old, JsonNode edit) {
+        return build(t, old, edit, false);
+    }
+
+    static ColumnSpec build(Table t, ColumnSpec old, JsonNode edit, boolean creating) {
         String name = edit.path("name").asText(), type = edit.path("type").asText();
         require((t.mysql() ? MYSQL : PG).contains(type), "请选择支持的字段类型");
         t.quote(name);
@@ -38,7 +42,7 @@ final class ColumnRules {
             }
         }
         boolean nullable = edit.path("nullable").asBoolean();
-        require(old != null || nullable, "新增字段须允许 NULL");
+        require(creating || old != null || nullable, "新增字段须允许 NULL");
         boolean primary = old != null && old.primary();
         require(!primary || !nullable, "主键不能允许 NULL");
         String comment = edit.path("comment").asText("");

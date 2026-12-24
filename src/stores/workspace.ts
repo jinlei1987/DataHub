@@ -1,3 +1,4 @@
+import { useOps, type Inventory } from "./ops";
 import { codeOnly } from "../api/sql";
 import { changed, type Definition } from "../api/schema";
 import { mask, displayResult } from "../api/privacy";
@@ -19,6 +20,7 @@ export type CloseScope = "current" | "others" | "left" | "right" | "all";
 interface TabTarget {
   view: "query" | "data" | "design";
   object?: string;
+  previewObject?: string;
 }
 interface Draft extends TabTarget {
   initial: string;
@@ -75,17 +77,49 @@ interface Catalog {
   objects: string[];
   truncated?: boolean;
   views?: string[];
+  otherObjects?: string[];
   paging?: boolean;
   version: string;
 }
 export const useWorkspace = defineStore("workspace", () => {
+  const hub = useOps();
   const status = reactive<Record<string, string>>({});
   const saved = ref<Connection[]>([]);
   const connections = computed(() => [...saved.value, demo]);
   const drivers = ref<string[]>([]);
   const catalogs = reactive<Record<string, Catalog>>({
-    demo: { objects: tables, version: "SQLite · 内存示例" },
+    demo: {
+      objects: tables,
+      views: ["order_items", "shipments"],
+      version: "SQLite · 内存示例",
+    },
   });
+  // JDBC 只请求 TABLE / VIEW。驱动未给类型时保留为其他对象，避免把它当作表。
+  const objectTypes = computed(() => {
+    const byConnection = new Map<
+      string,
+      Map<string, "table" | "view" | "other">
+    >();
+    for (const [id, catalog] of Object.entries(catalogs)) {
+      if (!catalog.views) continue;
+      const types = new Map<string, "table" | "view" | "other">();
+      for (const name of catalog.objects) types.set(name, "table");
+      for (const name of catalog.views) types.set(name, "view");
+      for (const name of catalog.otherObjects ?? []) types.set(name, "other");
+      byConnection.set(id, types);
+    }
+    return byConnection;
+  });
+  function objectKind(id: string, name: string) {
+    return objectTypes.value.get(id)?.get(name) ?? "other";
+  }
+  function tabObject(t: Tab) {
+    return t.view === "query"
+      ? t.text === t.initial
+        ? t.previewObject
+        : undefined
+      : t.object;
+  }
   const pendingModal = ref(false),
     rename = ref(""),
     findTabs = ref(false);
@@ -189,9 +223,12 @@ export const useWorkspace = defineStore("workspace", () => {
   async function inventory() {
     if (!desktop) return;
     try {
-      const res = await api<{ profiles: Connection[]; drivers: string[] }>(
-        "inventory",
-      );
+      const res = await api<{
+        profiles: Connection[];
+        drivers: string[];
+        ops?: Inventory;
+      }>("inventory");
+      if (res.ops) hub.state = res.ops;
       saved.value = res.profiles;
       drivers.value = res.drivers;
     } catch (e) {
@@ -225,13 +262,28 @@ export const useWorkspace = defineStore("workspace", () => {
       text: text ?? defaultText,
       ms: 0,
     });
+    hub.database(id);
     active.value = key;
     pane.value = "result";
+  }
+  function newQuery() {
+    const c =
+      hub.owner(current.value.id) === hub.project
+        ? current.value
+        : connections.value.find((v) => hub.owner(v.id) === hub.project);
+    if (!c) {
+      message.info("请先为当前项目添加数据库连接");
+      return;
+    }
+    if (!catalogs[c.id]) void connect(c, true);
+    else create(c.id);
   }
   function run(selection?: string) {
     if (tab.value?.view === "query") return load(tab.value, selection);
   }
   function activateTab(key: string) {
+    const next = tabs.value.find((t) => t.key === key);
+    if (next) hub.database(next.id);
     active.value = key;
     if (tab.value?.stale) void refresh();
   }
@@ -485,6 +537,7 @@ export const useWorkspace = defineStore("workspace", () => {
       const drafts = group.map((t) => ({
         view: t.view,
         object: t.object,
+        previewObject: t.previewObject,
         id: t.id,
         name: t.name,
         text: t.text,
@@ -523,7 +576,7 @@ export const useWorkspace = defineStore("workspace", () => {
       key,
       ms: 0,
     });
-    active.value = key;
+    activateTab(key);
     pane.value = "result";
   }
   async function connect(c: Connection, open = false) {
@@ -587,12 +640,17 @@ export const useWorkspace = defineStore("workspace", () => {
     }
     const type = typeOf(c);
     const tablePage = type === "mysql" || type === "postgres";
+    if (design && objectKind(c.id, object) !== "table") {
+      message.info("仅支持设计已识别的表");
+      return;
+    }
     if (tablePage) {
       const view = design ? "design" : "data";
       const existing = tabs.value.find(
         (t) => t.id === c.id && t.view === view && t.object === object,
       );
       if (existing) {
+        hub.database(c.id);
         active.value = existing.key;
         if (!existing.result) await refresh();
         return;
@@ -619,7 +677,11 @@ export const useWorkspace = defineStore("workspace", () => {
       create(c.id, object, sql, { view: "data", object });
       await refresh();
     } else {
-      create(c.id, object, sql);
+      create(c.id, object, sql, {
+        view: "query",
+        previewObject:
+          type === "mongo" || type === "redis" ? undefined : object,
+      });
       await run();
     }
   }
@@ -645,6 +707,8 @@ export const useWorkspace = defineStore("workspace", () => {
     connections,
     drivers,
     catalogs,
+    objectKind,
+    tabObject,
     loading,
     busy,
     login,
@@ -659,6 +723,7 @@ export const useWorkspace = defineStore("workspace", () => {
     theme,
     inventory,
     create,
+    newQuery,
     run,
     refresh,
     cancel,

@@ -17,6 +17,7 @@ import {
   Loader2,
   CircleAlert,
 } from "lucide-vue-next";
+import { OBJECT_TYPES } from "./object-types";
 import { useWorkspace } from "../stores/workspace";
 import ContextMenu from "./ContextMenu.vue";
 import MongoOptions from "./MongoOptions.vue";
@@ -37,6 +38,9 @@ const ws = useWorkspace(),
   result = computed(() => ws.tab?.result),
   tablePage = computed(() => ws.tab?.view === "data"),
   object = computed(() => ws.tab?.object ?? result.value?.object);
+const dataKind = computed(() =>
+  ws.objectKind(ws.current.id, object.value || ""),
+);
 const editor = ref<InstanceType<typeof TableEditor>>(),
   menu = ref<InstanceType<typeof ContextMenu>>();
 const {
@@ -222,6 +226,15 @@ function headerMenu(e: MouseEvent, j: number) {
     },
   ]);
 }
+const selectedRows = computed(() =>
+  rectangle.value
+    ? current.value.slice(rectangle.value.top, rectangle.value.bottom + 1)
+    : [],
+);
+function rowAction(mode: "copy" | "deleteRows") {
+  const ids = selectedRows.value;
+  if (ids.length) batch.value?.show(mode, ids[0], undefined, ids);
+}
 function cellMenu(e: MouseEvent, i: number, j: number) {
   const r = result.value;
   if (!r) return;
@@ -255,8 +268,15 @@ function cellMenu(e: MouseEvent, i: number, j: number) {
           },
           {
             label: "复制为新记录",
-            disabled: !r.versions,
-            run: () => batch.value?.show("copy", i),
+            disabled:
+              !ws.canDesign || !r.versions || dataKind.value !== "table",
+            run: () => rowAction("copy"),
+          },
+          {
+            label: "删除选中记录",
+            disabled:
+              !ws.canDesign || !r.versions || dataKind.value !== "table",
+            run: () => rowAction("deleteRows"),
           },
         ]
       : []),
@@ -323,10 +343,14 @@ function copy() {
         </option>
       </select>
       <template v-if="tablePage">
-        <strong class="data-title"><Table2 />表数据</strong>
+        <strong class="data-title" :data-object-kind="dataKind"
+          ><component :is="OBJECT_TYPES[dataKind].icon" />{{
+            OBJECT_TYPES[dataKind].title
+          }}</strong
+        >
         <span class="rule" />
         <button
-          v-if="!ws.catalogs[ws.tab.id]?.views?.includes(ws.tab.object!)"
+          v-if="dataKind === 'table'"
           @click="ws.preview(ws.current, ws.tab.object!, true)"
         >
           <Columns3 />设计表
@@ -338,6 +362,16 @@ function copy() {
           @click="batch?.show('new')"
         >
           新增
+        </button>
+        <button
+          v-if="ws.canDesign && result?.versions && dataKind === 'table'"
+          class="remove-rows"
+          :disabled="!selectedRows.length"
+          @click="rowAction('deleteRows')"
+        >
+          <Trash2 />删除{{
+            selectedRows.length ? " " + selectedRows.length + " 行" : ""
+          }}
         </button>
         <span
           class="muted"
@@ -372,7 +406,7 @@ function copy() {
           <Terminal />消息
         </button>
         <button
-          v-if="result?.fields && object"
+          v-if="result?.fields && object && dataKind === 'table'"
           @click="ws.preview(ws.current, object!, true)"
         >
           <Columns3 />设计表
@@ -480,7 +514,9 @@ function copy() {
       }}{{ result?.more ? " 已达到预览上限，请缩小查询范围。" : "" }}
     </div>
     <div v-else-if="!result && tablePage" class="empty">
-      <button @click="ws.refresh()"><RefreshCw />加载表数据</button>
+      <button @click="ws.refresh()">
+        <RefreshCw />加载{{ OBJECT_TYPES[dataKind].title }}
+      </button>
     </div>
     <div v-else-if="!result" class="empty">
       <Terminal />{{ shortcut("按 ⌘ Enter 执行查询") }}
@@ -740,6 +776,9 @@ function copy() {
   </section>
 </template>
 <style scoped>
+.remove-rows:not(:disabled) {
+  color: var(--red);
+}
 .resultbar {
   overflow-x: auto;
   overflow-y: hidden;

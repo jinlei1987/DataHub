@@ -2,6 +2,7 @@ use super::*;
 use std::env;
 fn profile(kind: &str, port: u16) -> Profile {
     Profile {
+        bastion: None,
         name: kind.into(),
         kind: kind.into(),
         env: "dev".into(),
@@ -540,6 +541,8 @@ async fn editor_cycle() {
             .position(|r| r[0] == "1")
             .unwrap();
         let change = |kind: &str, column: &str, value: &str| edit::Change {
+            design: None,
+            records: vec![],
             cells: vec![],
             edits: vec![],
             kind: kind.into(),
@@ -965,6 +968,372 @@ async fn schema_cycle() {
         assert_eq!(restored["definitions"][2], back["definitions"][2]);
         assert_eq!(restored["definitions"][5], back["definitions"][5]);
         assert_eq!(restored["definitions"][6], updated["definitions"][6]);
+    }
+    std::fs::remove_file(svc.db.0).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "仅在 dev-transfer 两台隔离库中测试新增、回滚和版本校验"]
+async fn records_cycle() {
+    let svc = service();
+    svc.db.init().unwrap();
+    svc.db.init_bin().unwrap();
+    svc.bin.vault.init_key(&[89; 32]).unwrap();
+    let run = env::var("DATAHUB_RUN_ID").unwrap();
+    assert!(run.len() == 11 && run.chars().all(|c| c.is_ascii_alphanumeric()));
+    for (kind, port, var) in [
+        ("mysql", 23306, "DATAHUB_TRANSFER_MYSQL"),
+        ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
+    ] {
+        let mut p = profile(kind, port);
+        p.database = "transfer_lab".into();
+        p.username = p.database.clone();
+        let pass = env::var(var).unwrap();
+        let id = svc.db.insert(&p, None).unwrap();
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), pass.clone());
+        let obj = |prefix: &str| {
+            format!(
+                "{}dh_{prefix}_{run}",
+                if kind == "mysql" { "" } else { "public." }
+            )
+        };
+        let table = obj("new");
+        let read = async || {
+            svc.run(
+                &p,
+                &pass,
+                "browse",
+                &json!({"object":obj("new"),"page":1,"size":100}).to_string(),
+            )
+            .await
+            .unwrap()
+        };
+        let add = |table: &str, values: Value| -> edit::Change {
+            serde_json::from_value(json!({"kind":"insert","table":table,"column":"","records":values.as_array().unwrap().iter().map(|v|json!({"values":v})).collect::<Vec<_>>()})).unwrap()
+        };
+        let data = json!([{"label":"甲","price":"1.2"},{"label":"乙","note":null},{"label":"丙","note":""}]);
+        let plan = svc.edit_preview(&id, add(&table, data)).await.unwrap();
+        assert!(read().await["rows"].as_array().unwrap().is_empty());
+        let token = plan["token"].as_str().unwrap();
+        assert!(svc.edit_apply(token, "wrong").await.is_err());
+        svc.edit_apply(token, &pass).await.unwrap();
+        assert!(svc.edit_apply(token, &pass).await.is_err());
+        let result = read().await;
+        let r = &result["rows"];
+        assert_eq!(r.as_array().unwrap().len(), 3);
+        assert_eq!(r[0][2], "默认");
+        assert!(r[1][2].is_null());
+        assert_eq!(r[2][2], "");
+        let conflict = svc
+            .edit_preview(
+                &id,
+                add(&table, json!([{"label":"不能残留"},{"label":"甲"}])),
+            )
+            .await
+            .unwrap();
+        assert!(svc
+            .edit_apply(conflict["token"].as_str().unwrap(), &pass)
+            .await
+            .is_err());
+        assert_eq!(&read().await["rows"], r);
+        let t = obj("edit");
+        assert!(svc
+            .edit_preview(
+                &id,
+                add(&t, json!([{"tenant":"1","id":"1","label":"重复"}]))
+            )
+            .await
+            .is_err());
+        assert!(svc
+            .edit_preview(
+                &id,
+                add(&t, json!([{"tenant":"1","id":"7","password":"x"}]))
+            )
+            .await
+            .is_err());
+        let explicit = svc
+            .edit_preview(
+                &id,
+                add(
+                    &t,
+                    json!([{"tenant":"1","id":"7","label":"复制","price":"5.00"}]),
+                ),
+            )
+            .await
+            .unwrap();
+        svc.edit_apply(explicit["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
+        let items = svc.list_copies().unwrap();
+        let item = items.iter().find(|v| v["kind"] == "insert").unwrap()["id"]
+            .as_str()
+            .unwrap();
+        assert!(svc.recover(item, true).await.is_err());
+        assert_eq!(&read().await["rows"], r);
+        let remove = |name: &str, records: Value| -> edit::Change {
+            serde_json::from_value(
+                json!({"kind":"deleteRows","table":name,"column":"","records":records}),
+            )
+            .unwrap()
+        };
+        let parent = svc
+            .run(
+                &p,
+                &pass,
+                "browse",
+                &json!({"object":obj("parent"),"page":1,"size":100}).to_string(),
+            )
+            .await
+            .unwrap();
+        let cascade = remove(
+            &obj("parent"),
+            json!([{"values":{"id":"1"},"version":parent["versions"][0]}]),
+        );
+        assert!(svc
+            .edit_preview(&id, cascade)
+            .await
+            .unwrap_err()
+            .contains("级联"));
+        assert!(svc.edit_preview(&id, remove(&table,
+            json!([{"values":{"id":r[0][0]},"version":result["versions"][0]}, {"values":{"id":r[1][0]},"version":"0".repeat(64)}])
+        )).await.is_err());
+        assert_eq!(&read().await["rows"], r);
+        let remove_pair = || {
+            remove(
+                &table,
+                json!([{"values":{"id":r[0][0]},"version":result["versions"][0]},{"values":{"id":r[1][0]},"version":result["versions"][1]}]),
+            )
+        };
+        let del = svc.edit_preview(&id, remove_pair()).await.unwrap();
+        assert!(del.get("old").is_none());
+        let token = del["token"].as_str().unwrap();
+        assert!(svc.edit_apply(token, "wrong").await.is_err());
+        assert_eq!(&read().await["rows"], r);
+        svc.edit_apply(token, &pass).await.unwrap();
+        assert_eq!(read().await["rows"], json!([r[2]]));
+        let find_copy = || {
+            svc.list_copies()
+                .unwrap()
+                .into_iter()
+                .find(|v| v["owner"] == id && v["kind"] == "deleteRows")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let deleted = find_copy();
+        svc.recover(&deleted, true).await.unwrap();
+        assert_eq!(&read().await["rows"], r);
+        assert!(svc.recover(&deleted, true).await.is_err());
+        let read_pair = async || {
+            svc.run(
+                &p,
+                &pass,
+                "browse",
+                &json!({"object":obj("edit"),"page":1,"size":100}).to_string(),
+            )
+            .await
+            .unwrap()
+        };
+        let before = read_pair().await;
+        let pair = remove(
+            &t,
+            json!([{"values":{"tenant":"1","id":"1"},"version":before["versions"][0]},{"values":{"tenant":"1","id":"7"},"version":before["versions"][1]}]),
+        );
+        let del = svc.edit_preview(&id, pair).await.unwrap();
+        svc.edit_apply(del["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
+        let new = svc
+            .edit_preview(
+                &id,
+                add(&t, json!([{"tenant":"1","id":"7","label":"占用原主键"}])),
+            )
+            .await
+            .unwrap();
+        svc.edit_apply(new["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
+        let deleted = find_copy();
+        let now = read_pair().await;
+        assert!(svc.recover(&deleted, true).await.is_err());
+        assert_eq!(find_copy(), deleted);
+        assert_eq!(read_pair().await["rows"], now["rows"]);
+    }
+    std::fs::remove_file(svc.db.0).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "仅在两个 dev-transfer 隔离实例上验证新建表及约束"]
+async fn design_cycle() {
+    let svc = service();
+    svc.db.init().unwrap();
+    svc.db.init_bin().unwrap();
+    svc.bin.vault.init_key(&[97; 32]).unwrap();
+    let run = env::var("DATAHUB_RUN_ID").unwrap();
+    assert!(run.len() == 11 && run.chars().all(|c| c.is_ascii_alphanumeric()));
+    for (kind, port, var) in [
+        ("mysql", 23306, "DATAHUB_TRANSFER_MYSQL"),
+        ("postgres", 25432, "DATAHUB_TRANSFER_PG"),
+    ] {
+        let mut p = profile(kind, port);
+        p.database = "transfer_lab".into();
+        p.username = p.database.clone();
+        let pass = env::var(var).unwrap();
+        let id = svc.db.insert(&p, None).unwrap();
+        svc.sessions
+            .lock()
+            .unwrap()
+            .insert(id.clone(), pass.clone());
+        let obj = |prefix: &str| {
+            format!(
+                "{}dh_{prefix}_{run}",
+                if kind == "mysql" { "" } else { "public." }
+            )
+        };
+        let table = obj("designed");
+        let change = |name: &str, spec: Value| -> edit::Change {
+            serde_json::from_value(
+                json!({"kind":"design","table":table,"column":name,"design":spec}),
+            )
+            .unwrap()
+        };
+        let preview = async |name: &str, spec: Value| {
+            let plan = svc
+                .edit_preview(&id, change(name, spec))
+                .await
+                .unwrap_or_else(|e| panic!("{kind} {name} 预检 {e}"));
+            assert!(plan["sql"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(plan.get("definition").is_none());
+            plan["token"].as_str().unwrap().to_string()
+        };
+        let commit = async |name: &str, spec: Value| {
+            let token = preview(name, spec).await;
+            svc.edit_apply(&token, &pass)
+                .await
+                .unwrap_or_else(|e| panic!("{kind} {name} 提交 {e}"));
+            assert!(svc.edit_apply(&token, &pass).await.is_err());
+        };
+        let int = if kind == "mysql" { "INT" } else { "INTEGER" };
+        let field = |name: &str, primary: bool| json!({"name":name,"type":int,"primary":primary,"generated":false,"nullable":false,"defaultMode":"none","defaultValue":"","comment":""});
+        let create = json!({"operation":"create","fields":[
+            {"name":"row_id","type":"BIGINT","primary":true,"generated":true,"nullable":false,"defaultMode":"none","defaultValue":"","comment":"主键"},
+            field("tenant",false),field("id",false),
+            {"name":"title","type":"VARCHAR","length":80,"primary":false,"generated":false,"nullable":true,"defaultMode":"constant","defaultValue":"a'b","comment":"名称"},
+            {"name":"cost","type":"DECIMAL","length":10,"scale":2,"primary":false,"generated":false,"nullable":false,"defaultMode":"constant","defaultValue":"0.00","comment":""}
+        ]});
+        let mut invalid = create.clone();
+        invalid["fields"][0]["type"] = json!("BIGINT; SELECT 1");
+        assert!(svc.edit_preview(&id, change("", invalid)).await.is_err());
+        let token = preview("", create.clone()).await;
+        assert!(svc.edit_apply(&token, "wrong").await.is_err());
+        svc.edit_apply(&token, &pass)
+            .await
+            .unwrap_or_else(|e| panic!("{kind} 建表 {e}"));
+        assert!(svc.edit_preview(&id, change("", create)).await.is_err());
+        let item = svc
+            .list_copies()
+            .unwrap()
+            .into_iter()
+            .find(|e| e["owner"] == id && e["kind"] == "design")
+            .unwrap();
+        assert!(svc
+            .recover(item["id"].as_str().unwrap(), true)
+            .await
+            .is_err());
+        let idx = json!({"operation":"index","columns":["tenant","id"]});
+        let index = format!("idx_{run}");
+        // 模拟另一窗口在预览与提交之间增加索引，旧预览必须失效。
+        let stale = preview(
+            &format!("old_{run}"),
+            json!({"operation":"index","columns":["cost"]}),
+        )
+        .await;
+        let previous = svc.bin.edit.lock().unwrap().take();
+        commit(&index, idx.clone()).await;
+        *svc.bin.edit.lock().unwrap() = previous;
+        assert!(svc
+            .edit_apply(&stale, &pass)
+            .await
+            .unwrap_err()
+            .contains("字段定义已变化"));
+        assert!(svc.edit_preview(&id, change(&index, idx)).await.is_err());
+        commit(
+            &format!("uq_{run}"),
+            json!({"operation":"unique","columns":["title","tenant"]}),
+        )
+        .await;
+        let mut fk = json!({"operation":"foreign","columns":["tenant","id"],"reference":obj("edit"),"targets":["id","tenant"]});
+        let foreign = format!("fk_{run}");
+        assert!(svc
+            .edit_preview(&id, change(&foreign, fk.clone()))
+            .await
+            .is_err());
+        fk["targets"] = json!(["tenant", "id"]);
+        commit(&foreign, fk).await;
+        let mut check =
+            json!({"operation":"check","columns":["cost"],"comparison":">=","bound":"0 OR TRUE"});
+        let ck = format!("ck_{run}");
+        assert!(svc
+            .edit_preview(&id, change(&ck, check.clone()))
+            .await
+            .is_err());
+        check["bound"] = json!("0");
+        commit(&ck, check).await;
+        let info = svc.run(&p, &pass, "metadata", &table).await.unwrap();
+        assert_eq!(info["fields"].as_array().unwrap().len(), 5);
+        assert!(!info["indexes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r.as_str().unwrap().contains(&format!("old_{run}"))));
+        assert!(svc.list_copies().unwrap().iter().any(|v| v["owner"] == id
+            && v["kind"] == "design"
+            && v["previousFields"].as_array().is_some_and(|f| f.len() == 5)));
+        assert_eq!(info["references"].as_array().unwrap().len(), 2);
+        assert_eq!(info["checks"].as_array().unwrap().len(), 1);
+        let pk = json!({"operation":"primary","columns":["tenant","id"]});
+        assert!(svc
+            .edit_preview(&id, change("pk", pk.clone()))
+            .await
+            .is_err());
+        // 旧表的 id 只有在与 tenant 组合时才唯一。不要为满足约束而改动现有行。
+        let duplicate_name = format!("dup_{run}");
+        let mut conflict = change(
+            &duplicate_name,
+            json!({"operation":"unique","columns":["id"]}),
+        );
+        conflict.table = obj("edit");
+        let plan = svc.edit_preview(&id, conflict).await.unwrap();
+        assert!(svc
+            .edit_apply(plan["token"].as_str().unwrap(), &pass)
+            .await
+            .is_err());
+        let info = svc.run(&p, &pass, "metadata", &obj("edit")).await.unwrap();
+        assert!(!info["indexes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.as_str().unwrap().contains(&duplicate_name)));
+        let existing = svc
+            .run(
+                &p,
+                &pass,
+                "browse",
+                &json!({"object":obj("edit"),"page":1,"size":50}).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(existing["rows"].as_array().unwrap().len(), 2);
+        let mut add_pk = change(&format!("pk_{run}"), pk);
+        add_pk.table = obj("base");
+        let token = svc.edit_preview(&id, add_pk).await.unwrap();
+        svc.edit_apply(token["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
     }
     std::fs::remove_file(svc.db.0).unwrap();
 }

@@ -84,6 +84,7 @@ final class Queries {
         }
         var names = new ArrayList<String>();
         var views = new ArrayList<String>();
+        var otherObjects = new ArrayList<String>();
         try (var tables =
                 meta.getTables(conn.getCatalog(), schema, "%", new String[] {"TABLE", "VIEW"})) {
             while (tables.next() && names.size() < 20000) {
@@ -92,7 +93,10 @@ final class Queries {
                 if (owner != null && !owner.isBlank() && !target.kind().equals("mysql"))
                     name = owner + "." + name;
                 names.add(name);
-                if ("VIEW".equalsIgnoreCase(tables.getString("TABLE_TYPE"))) views.add(name);
+                String type = tables.getString("TABLE_TYPE");
+                if ("VIEW".equalsIgnoreCase(type)) views.add(name);
+                else if (!"TABLE".equalsIgnoreCase(type) && !"BASE TABLE".equalsIgnoreCase(type))
+                    otherObjects.add(name);
             }
         }
         return Map.of(
@@ -100,6 +104,8 @@ final class Queries {
                 names,
                 "views",
                 views,
+                "otherObjects",
+                otherObjects,
                 "paging",
                 Set.of("mysql", "postgres").contains(target.kind()),
                 "truncated",

@@ -157,7 +157,7 @@ final class SchemaEdit {
         return true;
     }
 
-    private static String defaultSql(ColumnSpec f) {
+    static String defaultSql(ColumnSpec f) {
         return switch (f.defaultMode()) {
             case "none" -> "";
             case "constant" -> " DEFAULT " + quote(f.defaultValue());

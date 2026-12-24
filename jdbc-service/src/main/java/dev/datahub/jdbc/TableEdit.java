@@ -30,11 +30,19 @@ final class TableEdit {
         boolean preview = req.path("action").asText().equals("edit_preview");
         boolean restore = req.path("action").asText().equals("edit_restore");
         boolean batch = req.path("kind").asText().equals("batch");
-        boolean cell = batch || req.path("kind").asText().equals("cell");
+        boolean removal = req.path("kind").asText().equals("deleteRows");
+        boolean records = removal || req.path("kind").asText().equals("insert");
+        boolean cell = records || batch || req.path("kind").asText().equals("cell");
         // MySQL DDL 隐式提交，只允许单条白名单 DDL。行编辑在事务内锁定再比对。
         boolean transactional = !preview && (cell || !tab.mysql());
         if (transactional) db.setAutoCommit(false);
         try {
+            if (req.path("kind").asText().equals("design")) {
+                if (restore) throw new IllegalArgumentException("不自动删除新增对象");
+                var result = DesignEdit.execute(db, target, tab, req, preview);
+                if (transactional) db.commit();
+                return result;
+            }
             if (transactional) {
                 try (var s = db.createStatement()) {
                     s.setQueryTimeout(5);
@@ -58,7 +66,14 @@ final class TableEdit {
                 if (transactional) db.commit();
                 return change;
             }
-            if (!preview) checkDefinition(fields, req, restore);
+            if (!preview) checkDefinition(fields, req, restore && !records);
+            if (records) {
+                if (restore && !removal) throw new IllegalArgumentException("新增记录不能自动删除");
+                var editor = new RecordEdit(db, tab, fields, preview);
+                var result = removal ? editor.remove(req, restore) : editor.insert(req);
+                if (transactional) db.commit();
+                return result;
+            }
             var result =
                     batch
                             ? RowEdit.batch(db, tab, fields, req, preview, restore)

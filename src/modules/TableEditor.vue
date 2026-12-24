@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { targetLabel } from "../api/client";
 import { computed, ref } from "vue";
 import {
   Modal as AModal,
@@ -188,7 +189,7 @@ async function submit() {
     <div class="edit-form" v-if="draft">
       <strong
         >{{ names[ws.current.profile.env] }} · {{ ws.current.profile.name }} ·
-        {{ ws.current.profile.host }}:{{ ws.current.profile.port }} /
+        {{ targetLabel(ws.current.profile) }} /
         {{ ws.current.profile.database }} / {{ result?.object }}</strong
       >
       <span v-if="draft.keys"

@@ -47,7 +47,7 @@ impl Service {
         if write_pass.trim().is_empty() {
             return Err("目标连接必须已设置密码".into());
         }
-        let same_server = src.port == dst.port
+        let same_server = src.resolved_port().await? == dst.resolved_port().await?
             && (src.host.eq_ignore_ascii_case(&dst.host)
                 || (["localhost", "127.0.0.1"].contains(&src.host.as_str())
                     && ["localhost", "127.0.0.1"].contains(&dst.host.as_str())));

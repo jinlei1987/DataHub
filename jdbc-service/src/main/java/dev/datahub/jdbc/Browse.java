@@ -109,7 +109,15 @@ final class Browse {
             try {
                 t.verify(db, true);
                 result.put("design", true);
-                if (stable) result.put("versions", rows.stream().map(TableEdit::version).toList());
+                if (stable) {
+                    result.put("versions", rows.stream().map(TableEdit::version).toList());
+                    result.put(
+                            "insertable",
+                            fields.stream()
+                                    .filter(ColumnInfo::insertable)
+                                    .map(ColumnInfo::name)
+                                    .toList());
+                }
             } catch (IllegalArgumentException | SQLException e) {
                 result.put("design", false);
             }
@@ -260,7 +268,7 @@ FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oi
                             prepare(
                                     db,
                                     "SELECT view_definition FROM information_schema.views WHERE"
-                                        + " table_schema=? AND table_name=?",
+                                            + " table_schema=? AND table_name=?",
                                     List.of(t.schema(), t.name()));
                     var rs = ps.executeQuery()) {
                 if (rs.next()) {

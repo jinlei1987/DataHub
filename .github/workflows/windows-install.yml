@@ -28,14 +28,14 @@ jobs:
           if ($run.path -ne '.github/workflows/windows.yml' -or $run.event -ne 'workflow_dispatch' -or
               $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or
               $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected build' }
-          gh run download $env:BUILD_ID --name DataHub-Windows-x64 --dir installer
+          gh run download $env:BUILD_ID --name OpsHub-Windows-x64 --dir installer
       - name: Install and verify packaged resources
         env:
           DATAHUB_PUBLIC_BUILD: '1'
         run: |
           $setup = @(Get-ChildItem installer -Filter *.exe)
           if ($setup.Count -ne 1) { throw 'Expected one installer' }
-          $dest = Join-Path $env:RUNNER_TEMP 'DataHub'
+          $dest = Join-Path $env:RUNNER_TEMP 'OpsHub'
           Write-Host (Get-FileHash $setup[0].FullName -Algorithm SHA256).Hash
           $install = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S',"/D=$dest" -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
@@ -45,7 +45,7 @@ jobs:
           node --test tests/jdbc.test.mjs
       - name: Launch in a clean Windows profile
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP 'DataHub/datahub.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'OpsHub/datahub.exe'
           $app = Start-Process -FilePath $exe -PassThru
           try {
             for ($i = 0; $i -lt 30; $i++) {

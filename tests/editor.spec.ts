@@ -23,7 +23,7 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
               drivers: ["postgres"],
             };
           if (cmd === "execute" && args.action === "catalog")
-            return { objects: ["public.orders"], version: "dev" };
+            return { objects: ["public.orders"], views: [], version: "dev" };
           if (cmd === "execute") {
             calls.push(args.action);
             if (args.action === "describe" && args.text !== "public.orders")
@@ -164,6 +164,8 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
   await page.getByPlaceholder("当前连接密码").fill("sample");
   await confirm.click();
   await expect(page.locator(".grid .null")).toHaveText("NULL");
+  // 等待保存弹窗退场，避免遮罩层拦截侧栏的右键。
+  await expect(page.locator(".ant-modal-wrap:visible")).toHaveCount(0);
   await db.click(right);
   await menu("断开").click();
   await expect(page.getByTitle("预览 public.orders")).toHaveCount(0);
@@ -231,6 +233,7 @@ test("MySQL 设计表全高、只查结构，刷新和重新打开时不执行 S
             };
           if (cmd === "execute" && args.action === "catalog")
             return {
+              views: [],
               objects: [
                 "customers",
                 "sales_orders",

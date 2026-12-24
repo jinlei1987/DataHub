@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import metadata from "../package.json" with { type: "json" };
 test("示例库和工作区", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => {
@@ -25,11 +26,7 @@ test("示例库和工作区", async ({ page }) => {
   await page.getByTitle("格式化 SQL").click();
   await page.waitForTimeout(500);
   await page.screenshot({ path: ".test-results/dark.png" });
-  await page.locator(".primary").click();
-  await expect(page.locator(".kinds button")).toHaveCount(9);
-  await page.getByText("GBase 8s", { exact: true }).click();
-  await expect(page.getByPlaceholder("GBASEDBTSERVER")).toBeVisible();
-  await page.screenshot({ path: ".test-results/modal.png" });
+
   expect(errors).toEqual([]);
 });
 test("危险 SQL 只展示拦截提示", async ({ page }) => {
@@ -120,14 +117,12 @@ test("Redis 删除要求密码，恢复和永久清除只确认", async ({ page 
   }
 });
 
-test("侧栏按钮和快捷键保持筛选，状态栏显示版本，金仓默认本机地址", async ({
-  page,
-}) => {
+test("侧栏按钮和快捷键保持筛选，状态栏显示版本", async ({ page }) => {
   await page.goto("/");
   const button = page.getByTitle("切换侧边栏 ⌘ B");
   const search = page.getByLabel("搜索连接或对象");
   const main = page.locator("main");
-  await expect(page.getByTitle("DataHub 版本")).toHaveText(/^v\d+\.\d+\.\d+$/);
+  await expect(page.getByTitle("OpsHub 版本")).toHaveText("v" + metadata.version);
   await search.fill("orders");
   const width = (await main.boundingBox())!.width;
   await button.click();
@@ -139,50 +134,101 @@ test("侧栏按钮和快捷键保持筛选，状态栏显示版本，金仓默�
   await expect(search).toBeVisible();
   await expect(search).toHaveValue("orders");
   await button.click();
-  await page.locator(".primary").click();
-  await page.getByText("人大金仓", { exact: true }).click();
-  await expect(page.getByLabel("主机", { exact: true })).toHaveValue(
-    "localhost",
-  );
 });
 
-test("品牌仅在侧栏标题显示，最窄时保留刷新和新建按钮", async ({ page }) => {
+test("品牌与标签同处顶栏，收起侧栏仍可见，最窄时保留刷新和新建按钮", async ({
+  page,
+}) => {
   await page.addInitScript(() => localStorage.setItem("sidebar-width", "202"));
   await page.goto("/");
   const heading = page.locator(".side-heading");
-  const logo = heading.locator(".brand img");
-  await expect(page.locator(".top .brand")).toHaveCount(0);
-  await expect(heading.locator(".brand")).toHaveText("DataHub");
+  const brand = page.locator(".top .brand");
+  const logo = brand.locator("img");
+  await expect(heading.locator(".brand")).toHaveCount(0);
+  await expect(brand).toHaveText("OpsHub");
+  await expect(page.locator(".top .tabs")).toBeVisible();
   await expect(logo).toBeVisible();
   await expect
     .poll(() => logo.evaluate((el) => (el as HTMLImageElement).naturalWidth))
     .toBeGreaterThan(0);
   const bounds = (await heading.boundingBox())!;
-  const brand = (await heading.locator(".brand").boundingBox())!;
-  const refresh = (await heading.getByTitle("刷新对象").boundingBox())!;
-  const add = (await heading.getByTitle("新建连接").boundingBox())!;
-  expect(brand.x + brand.width).toBeLessThanOrEqual(refresh.x);
+  const box = (await brand.boundingBox())!;
+  const toggle = (await page.getByTitle("切换侧边栏 ⌘ B").boundingBox())!;
+  const tabs = (await page.locator(".tabs").boundingBox())!;
+  expect(box.x + box.width).toBeLessThan(toggle.x);
+  expect(
+    Math.abs(box.y + box.height / 2 - tabs.y - tabs.height / 2),
+  ).toBeLessThan(1);
+  const work = (await page.locator("main").boundingBox())!;
+  expect(Math.abs(tabs.x - work.x)).toBeLessThan(1);
+  await expect(
+    page.locator(".tabs .spacer[data-tauri-drag-region]"),
+  ).toBeVisible();
+  const refresh = (await heading.getByTitle("刷新项目资源").boundingBox())!;
+  const add = (await heading.getByTitle("添加资源").boundingBox())!;
+  expect(refresh.x + refresh.width).toBeLessThanOrEqual(add.x);
   expect(add.x + add.width).toBeLessThanOrEqual(bounds.x + bounds.width);
   await page.getByTitle("深色模式").click();
   await expect(logo).toBeVisible();
   await page.screenshot({ path: ".test-results/sidebar-narrow-dark.png" });
   await page.getByTitle("切换侧边栏 ⌘ B").click();
-  await expect(logo).toBeHidden();
-  await expect(page.getByTitle("DataHub 版本")).toBeVisible();
+  await expect(logo).toBeVisible();
+  await expect(page.getByTitle("OpsHub 版本")).toBeVisible();
   await page.keyboard.press("Meta+b");
   await expect(logo).toBeVisible();
 });
 
-test("所有数据库连接的用户名和密码都左右并排", async ({ page }) => {
+test("金仓默认本机地址，所有数据库连接的用户名和密码都左右并排", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        unregisterCallback: () => {},
+        invoke: async (cmd: string) =>
+          cmd === "inventory"
+            ? {
+                profiles: [],
+                drivers: [],
+                ops: {
+                  projects: [{ id: "p", name: "测试项目" }],
+                  assets: [],
+                  links: [],
+                },
+              }
+            : cmd === "driver_list"
+              ? { items: [] }
+              : 1,
+      },
+    });
+  });
   await page.goto("/");
   await page.locator(".primary").click();
+  await page.getByText("人大金仓", { exact: true }).click();
+  await expect(page.getByLabel("主机", { exact: true })).toHaveValue(
+    "localhost",
+  );
+  await page.getByText("GBase 8s", { exact: true }).click();
+  await expect(page.getByPlaceholder("GBASEDBTSERVER")).toBeVisible();
+  await page.screenshot({ path: ".test-results/modal.png" });
   const dialog = page.locator(".ant-modal");
+  // 等打开动画结束再依次量取控件，避免比较缩放过程中的不同帧。
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate(async (el) => {
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(
+      el.getAnimations().map((animation) => animation.finished),
+    );
+  });
   const kinds = dialog.locator(".kinds button");
   await expect(kinds).toHaveCount(9);
   for (const button of await kinds.all()) {
     await button.click();
     const name = (await button.innerText()).trim();
-    const fields = dialog.locator(".fields label");
+    const fields = dialog.locator(".fields > label");
     const rect = async (i: number) => (await fields.nth(i).boundingBox())!;
     const user = await rect(-2),
       pass = await rect(-1),

@@ -250,7 +250,15 @@ watch(original, () => menu.value?.close());
         @click="info?.show(ws.current, ws.tab!.object!, '索引')"
       >
         索引与约束</button
-      ><span class="spacer" />
+      ><button
+        v-if="ws.catalogs[ws.tab.id]?.paging"
+        :disabled="!!dirty || !!ws.tab.running"
+        :title="dirty ? '请先保存或撤销字段修改' : '新增索引或约束'"
+        @click="info?.show(ws.current, ws.tab!.object!, '新增结构')"
+      >
+        新增结构
+      </button>
+      <span class="spacer" />
       <div class="search">
         <Search /><input
           type="search"

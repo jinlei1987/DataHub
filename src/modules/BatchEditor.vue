@@ -6,7 +6,7 @@ import {
   message,
 } from "ant-design-vue";
 import { useWorkspace } from "../stores/workspace";
-import { api } from "../api/client";
+import { api, names, targetLabel } from "../api/client";
 import { parseTsv } from "../api/sql";
 import { mask } from "../api/privacy";
 import { copyText } from "../api/clipboard";
@@ -15,6 +15,7 @@ const ws = useWorkspace(),
 const props = defineProps<{ ids: number[]; cols: number[] }>();
 type Entry = {
   index: number;
+  defaults: Set<number>;
   values: (string | null)[];
   original: (string | null)[];
   keys: Record<string, string>;
@@ -27,26 +28,63 @@ const draft = ref<Entry[]>([]),
   preview = ref(""),
   token = ref(""),
   adding = ref(false),
+  deleting = ref(false),
   sheet = ref<HTMLElement>();
 const fields = computed(() => r.value?.fields ?? []);
 function allowed(row: Entry, j: number) {
   const f = fields.value[j];
   return (
     !!f &&
-    !row.original[j]?.includes("****") &&
+    (adding.value || !row.original[j]?.includes("****")) &&
     (adding.value
-      ? !f.generated &&
+      ? (r.value?.insertable?.includes(f.name) ?? !f.generated) &&
         !/password|passwd|passphrase|api_?key|private_?key|secret|token|credential|密码|密钥|口令|身份证|手机号/i.test(
           f.name,
         )
       : f.editable)
   );
 }
-function show(mode = "edit", index = props.ids[0], column = props.cols[0]) {
+function blank(): Entry {
+  const values = fields.value.map(() => null);
+  return {
+    index: -1,
+    keys: {},
+    original: [...values],
+    values,
+    defaults: new Set(values.keys()),
+  };
+}
+function setCell(row: Entry, j: number, v: string | null) {
+  row.defaults.delete(j);
+  row.values[j] = v;
+}
+function resetCell(row: Entry, j: number) {
+  if (adding.value) row.defaults.add(j);
+  row.values[j] = adding.value ? null : row.original[j];
+}
+function show(
+  mode = "edit",
+  index = props.ids[0],
+  column = props.cols[0],
+  selected: number[] = [index],
+) {
+  if (
+    open.value ||
+    busy.value ||
+    ws.tab?.view !== "data" ||
+    ws.tab.object !== r.value?.object
+  )
+    return;
+  if (selected.length > 100 && mode !== "edit") {
+    message.warning("单次最多 100 行");
+    return;
+  }
   if (!r.value?.versions || !ws.canDesign || !fields.value.length) return;
-  adding.value = mode !== "edit";
+  adding.value = mode === "new" || mode === "copy";
+  deleting.value = mode === "deleteRows";
   problem.value = "";
-  const ids = adding.value ? [index] : props.ids;
+  const ids = mode === "edit" ? props.ids : mode === "new" ? [-1] : selected;
+  if (!ids.length) return;
   draft.value = ids.map((i) => {
     const original = r.value!.rows[i] ?? fields.value.map(() => null);
     const keys = Object.fromEntries(
@@ -54,22 +92,28 @@ function show(mode = "edit", index = props.ids[0], column = props.cols[0]) {
         f.primary ? [[f.name, original[j] ?? ""]] : [],
       ),
     );
-    return {
+    const row: Entry = {
       index: i,
       keys,
       original,
-      values: original.map((v, j) =>
-        adding.value &&
-        (mode === "new" ||
-          fields.value[j].primary ||
-          fields.value[j].generated ||
-          v?.includes("****"))
-          ? null
-          : v,
-      ),
+      values: [...original],
+      defaults: new Set(),
     };
+    if (mode === "new") return blank();
+    if (mode === "copy")
+      original.forEach((v, j) => {
+        if (
+          fields.value[j].primary ||
+          !allowed(row, j) ||
+          v?.includes("****") ||
+          (v && mask(v) !== v)
+        )
+          resetCell(row, j);
+      });
+    return row;
   });
   open.value = true;
+  if (deleting.value) return;
   void nextTick(() => {
     const row = draft.value.findIndex((r) => r.index === index);
     const input =
@@ -101,7 +145,7 @@ function navigate(e: KeyboardEvent, row: Entry, j: number) {
   if (e.key === "Escape") {
     e.stopPropagation();
     e.preventDefault();
-    row.values[j] = adding.value ? null : row.original[j];
+    resetCell(row, j);
     return;
   }
   if (e.key !== "Enter" && e.key !== "Tab") return;
@@ -127,9 +171,12 @@ function paste(e: ClipboardEvent, i: number, j: number) {
     message.error(String(e));
     return;
   }
+  const rows = draft.value.slice();
+  if (adding.value && i + values.length <= 100)
+    while (rows.length < i + values.length) rows.push(blank());
   for (const [y, row] of values.entries())
     for (const [x, value] of row.entries()) {
-      const dst = draft.value[i + y],
+      const dst = rows[i + y],
         col = j + x;
       if (
         !dst ||
@@ -150,11 +197,14 @@ function paste(e: ClipboardEvent, i: number, j: number) {
         return;
       }
     }
+  draft.value = rows;
   values.forEach((a, y) =>
-    a.forEach(
-      (v, x) =>
-        (draft.value[i + y].values[j + x] =
-          v === "\\N" ? null : v.startsWith("\\\\") ? v.slice(1) : v),
+    a.forEach((v, x) =>
+      setCell(
+        draft.value[i + y],
+        j + x,
+        v === "\\N" ? null : v.startsWith("\\\\") ? v.slice(1) : v,
+      ),
     ),
   );
 }
@@ -164,38 +214,67 @@ function release() {
   preview.value = token.value = password.value = "";
 }
 watch(open, (v) => (ws.pendingModal = v));
+// 草稿只属于打开时的标签和结果集，重新加载后不能复用之前的行号。
+watch([() => ws.tab, r], () => {
+  if (!open.value) return;
+  release();
+  open.value = false;
+  draft.value = [];
+  message.warning("表数据已切换，请重新选择记录");
+});
 onBeforeUnmount(() => {
   ws.pendingModal = false;
   release();
 });
-function insert() {
-  const q = ws.current.profile.kind === "mysql" ? String.fromCharCode(96) : '"';
-  const quote = (s: string) => q + s.replaceAll(q, q + q) + q;
-  const row = draft.value[0];
-  const cols = fields.value
-    .map((f, j) => j)
-    .filter((j) => allowed(row, j) && row.values[j] !== null);
-  if (!cols.length) throw Error("请至少填写一个字段");
-  const values = cols.map((j) => {
-    const v = row.values[j]!;
-    if (
-      mask(v) !== v ||
-      v.includes("****") ||
-      v.includes("\\") ||
-      v.includes("\0")
-    )
-      throw Error("存在敏感值或特殊转义");
-    return "'" + v.replaceAll("'", "''") + "'";
-  });
-  return (
-    "INSERT INTO " +
-    ws.tab!.object!.split(".").map(quote).join(".") +
-    " (" +
-    cols.map((j) => quote(fields.value[j].name)).join(", ") +
-    ") VALUES (" +
-    values.join(", ") +
-    ");"
+function valuesOf(row: Entry) {
+  return Object.fromEntries(
+    fields.value.flatMap((f, j) =>
+      allowed(row, j) && !row.defaults.has(j) ? [[f.name, row.values[j]]] : [],
+    ),
   );
+}
+function records() {
+  return draft.value.map((row) => {
+    if (deleting.value)
+      return { values: row.keys, version: r.value?.versions?.[row.index] };
+    const values = valuesOf(row);
+    if (!Object.keys(values).length) throw Error("每一行至少填写一个字段");
+    return { values };
+  });
+}
+async function copyInsert() {
+  try {
+    const q =
+      ws.current.profile.kind === "mysql" ? String.fromCharCode(96) : '"';
+    const quote = (s: string) => q + s.replaceAll(q, q + q) + q;
+    const sql = records().map(({ values }) => {
+      const columns = Object.keys(values);
+      const text = Object.values(values).map((v) => {
+        if (v === null) return "NULL";
+        if (
+          typeof v !== "string" ||
+          mask(v) !== v ||
+          v.includes("****") ||
+          v.includes("\\") ||
+          v.includes("\0")
+        )
+          throw Error("存在敏感值或特殊转义");
+        return "'" + v.replaceAll("'", "''") + "'";
+      });
+      return (
+        "INSERT INTO " +
+        ws.tab!.object!.split(".").map(quote).join(".") +
+        " (" +
+        columns.map(quote).join(", ") +
+        ") VALUES (" +
+        text.join(", ") +
+        ");"
+      );
+    });
+    await copyText(sql.join("\n"));
+  } catch (e) {
+    problem.value = String(e);
+  }
 }
 function close() {
   if (busy.value) return;
@@ -212,11 +291,8 @@ async function submit() {
   busy.value = true;
   problem.value = "";
   try {
-    if (adding.value) {
-      if (preview.value) await copyText(preview.value);
-      else preview.value = insert();
-      return;
-    }
+    if (!ws.canDesign || tab.object !== r.value.object)
+      throw Error("表数据已变化，请重新打开");
     if (!token.value) {
       const cells = edits.value.map(({ old, ...cell }) => cell);
       const plan = await api<{
@@ -225,15 +301,31 @@ async function submit() {
         old: (string | null)[];
       }>("edit_preview", {
         id: tab.id,
-        change: {
-          kind: "batch",
-          table: tab.object,
-          column: cells.length + " 个单元格",
-          cells,
-        },
+        change:
+          adding.value || deleting.value
+            ? {
+                kind: deleting.value ? "deleteRows" : "insert",
+                table: tab.object,
+                column: "",
+                records: records(),
+              }
+            : {
+                kind: "batch",
+                table: tab.object,
+                column: cells.length + " 个单元格",
+                cells,
+              },
       });
       token.value = plan.token;
-      if (plan.old.some((x, i) => edits.value[i]?.old !== x))
+      if (!open.value || ws.tab !== tab) {
+        release();
+        return;
+      }
+      if (
+        !adding.value &&
+        !deleting.value &&
+        plan.old.some((x, i) => edits.value[i]?.old !== x)
+      )
         throw Error("原行已变化，请重新加载");
       preview.value = plan.sql;
       return;
@@ -244,8 +336,14 @@ async function submit() {
     open.value = false;
     draft.value = [];
     ws.invalidate(tab.id, tab.object);
-    await ws.refresh();
-    message.success("整批已提交，原值保留 7 天");
+    if (ws.tab === tab) await ws.refresh();
+    message.success(
+      deleting.value
+        ? "已删除，原记录可在回收站恢复，保留 7 天"
+        : adding.value
+          ? "新增已提交，已刷新表数据"
+          : "整批已提交，原值保留 7 天",
+    );
   } catch (e) {
     problem.value = String(e);
     release();
@@ -261,7 +359,7 @@ defineExpose({ show });
     :open="open"
     :width="960"
     :title="
-      (adding ? '新增记录 · 生成 SQL' : '批量编辑') +
+      (deleting ? '删除记录' : adding ? '新增记录' : '批量编辑') +
       ' · ' +
       ws.current.profile.name +
       ' / ' +
@@ -272,24 +370,76 @@ defineExpose({ show });
     :keyboard="!busy"
     :confirm-loading="busy"
     :ok-button-props="{
-      disabled:
-        !adding && (preview ? !password : !edits.length || edits.length > 100),
+      disabled: preview
+        ? !password.trim()
+        : !adding && !deleting && (!edits.length || edits.length > 100),
+      danger: deleting,
     }"
     :ok-text="
-      preview ? (adding ? '复制 SQL' : '验证密码并整批提交') : '预览 SQL'
+      preview
+        ? deleting
+          ? '验证密码并删除'
+          : '验证密码并整批提交'
+        : deleting
+          ? '核对删除范围'
+          : '预览 SQL'
     "
     :cancel-text="preview ? '返回修改' : '放弃草稿'"
     @ok="submit"
     @cancel="close"
   >
-    <p v-if="adding">
-      未填写的字段使用数据库默认值。无法保证新增行可安全撤回，仅生成 SQL。
+    <p class="target">
+      {{ names[ws.current.profile.env] }} ·
+      {{ mask(targetLabel(ws.current.profile)) }} /
+      {{ mask(ws.current.profile.database) }}
     </p>
+    <p v-if="deleting" class="failure">
+      将从原表删除 {{ draft.length }} 行。提交前加密备份，7
+      天内可从回收站恢复。主键冲突时不覆盖。
+    </p>
+    <template v-else-if="adding">
+      <p>
+        新增 {{ draft.length }} 行 · 支持粘贴多行，未填使用默认值，\N 表示
+        NULL。冲突整批回滚，提交后不自动删行。
+      </p>
+      <div v-if="!preview" class="draft-tools">
+        <button
+          :disabled="busy || draft.length >= 100"
+          @click="draft.push(blank())"
+        >
+          ＋ 添加一行
+        </button>
+        <button :disabled="busy" @click="copyInsert">复制 INSERT</button>
+      </div>
+    </template>
     <p v-else>
       {{ edits.length }} / 100 个单元格 ·
       支持从表格粘贴，遇到冲突整批回滚。提交前备份，保留 7 天。
     </p>
-    <div class="sheet" ref="sheet" v-if="!preview">
+    <div v-if="deleting || (adding && preview)" class="sheet review">
+      <table>
+        <thead>
+          <tr>
+            <th>行</th>
+            <th v-for="f in fields" :key="f.name">
+              {{ f.name }} <small v-if="f.primary">主键</small>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, i) in draft" :key="i">
+            <td>{{ i + 1 }}</td>
+            <td v-for="(value, j) in row.values" :key="j">
+              <i v-if="row.defaults.has(j)">默认</i>
+              <i v-else-if="value === null">NULL</i>
+              <i v-else-if="value === ''">空字符串</i>
+              <span v-else>{{ mask(value) }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="sheet" ref="sheet" v-if="!preview && !deleting">
       <table>
         <thead>
           <tr>
@@ -302,14 +452,31 @@ defineExpose({ show });
         <tbody>
           <tr v-for="(row, i) in draft" :key="i">
             <td>
-              <button @click="row.values = [...row.original]" v-if="!adding">
+              <button
+                :disabled="busy"
+                @click="
+                  draft.length > 1 ? draft.splice(i, 1) : (draft[0] = blank())
+                "
+                v-if="adding"
+              >
+                {{ draft.length > 1 ? "移除" : "清空" }}第 {{ i + 1 }} 行
+              </button>
+              <button
+                :disabled="busy"
+                @click="row.values = [...row.original]"
+                v-else
+              >
                 撤销此行
               </button>
             </td>
             <td
               v-for="(f, j) in fields"
               :key="j"
-              :class="{ changed: row.values[j] !== row.original[j] }"
+              :class="{
+                changed: adding
+                  ? !row.defaults.has(j)
+                  : row.values[j] !== row.original[j],
+              }"
             >
               <input
                 :type="f.base === 'date' ? 'date' : 'text'"
@@ -318,28 +485,53 @@ defineExpose({ show });
                 :aria-label="f.name + ' ' + (i + 1)"
                 :value="row.values[j] ?? ''"
                 :placeholder="
-                  row.values[j] === null ? (adding ? '默认' : 'NULL') : ''
+                  row.defaults.has(j)
+                    ? '默认'
+                    : row.values[j] === null
+                      ? 'NULL'
+                      : row.values[j] === ''
+                        ? '空字符串'
+                        : ''
                 "
                 :disabled="busy || !allowed(row, j)"
                 @paste="paste($event, i, j)"
                 @input="
-                  row.values[j] = ($event.target as HTMLInputElement).value
+                  setCell(row, j, ($event.target as HTMLInputElement).value)
                 "
               />
-              <button
-                v-if="allowed(row, j) && (f.nullable || adding)"
-                @click="row.values[j] = null"
-              >
-                {{ adding ? "默认" : "NULL" }}
-              </button>
+              <div v-if="allowed(row, j)" class="cell-actions">
+                <button
+                  v-if="f.nullable"
+                  :disabled="busy"
+                  @click="setCell(row, j, null)"
+                >
+                  NULL
+                </button>
+                <button
+                  v-if="adding"
+                  :disabled="busy"
+                  @click="resetCell(row, j)"
+                >
+                  默认
+                </button>
+                <button
+                  v-if="
+                    adding && /text|varchar|character varying/i.test(f.base)
+                  "
+                  :disabled="busy"
+                  @click="setCell(row, j, '')"
+                >
+                  空串
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
-    <template v-else
+    <template v-if="preview"
       ><div class="sheet">
-        <p v-for="(c, i) in adding ? [] : edits" :key="i">
+        <p v-for="(c, i) in adding || deleting ? [] : edits" :key="i">
           {{ mask(JSON.stringify(c.keys)) }} · {{ c.column }}　{{
             mask(JSON.stringify(c.old))
           }}
@@ -348,7 +540,7 @@ defineExpose({ show });
         <pre>{{ preview }}</pre>
       </div>
       <a-input-password
-        v-if="!adding"
+        :disabled="busy"
         v-model:value="password"
         placeholder="当前连接密码"
         autocomplete="new-password"
@@ -357,12 +549,31 @@ defineExpose({ show });
   </a-modal>
 </template>
 <style scoped>
+.target {
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.draft-tools {
+  display: flex;
+  gap: var(--lg);
+  margin-block: var(--gap);
+}
+.sheet p,
+.sheet pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+button:disabled {
+  color: var(--subtle);
+}
+
 .sheet {
   overflow: auto;
   max-height: 52vh;
   margin-block: var(--pad);
 }
 table {
+  min-width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
   font-size: var(--small);
@@ -383,7 +594,9 @@ input {
   border: 0;
   color: var(--ink);
   padding: var(--gap);
-  width: calc(var(--lg) * 9);
+  width: 100%;
+  min-width: calc(var(--lg) * 9);
+  border-radius: var(--sm);
 }
 input:disabled {
   color: var(--secondary);
@@ -393,5 +606,41 @@ input:disabled {
 }
 button {
   color: var(--accent);
+}
+.cell-actions {
+  display: flex;
+  gap: var(--gap);
+}
+.cell-actions button {
+  display: inline-flex;
+  padding: var(--sm) var(--gap);
+  border-radius: var(--sm);
+}
+.cell-actions button:hover {
+  background: var(--hover);
+}
+.review td,
+.review th {
+  padding: var(--gap) var(--pad);
+}
+.review td {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: var(--head);
+  max-width: var(--title-compact);
+}
+.review i,
+.review small {
+  font-style: normal;
+  color: var(--secondary);
+}
+.review small {
+  margin-left: var(--sm);
+}
+.sheet pre {
+  background: var(--wash);
+  padding: var(--pad);
+  border-radius: var(--radius);
+  margin: 0;
 }
 </style>

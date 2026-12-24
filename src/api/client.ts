@@ -18,7 +18,21 @@ export const engines = {
   mongo: ["MongoDB", 27017, "admin"],
 } as const;
 export type Kind = keyof typeof engines;
+export interface Binding {
+  source: string;
+  gateway: string;
+  asset: string;
+  service: string;
+  servicePort: number;
+  targetId: string;
+  session: string;
+}
+export const bindingLabel = (b: Binding) =>
+  b.gateway + " / " + b.asset + " · " + b.service + ":" + b.servicePort;
+export const targetLabel = (p: Pick<Profile, "bastion" | "host" | "port">) =>
+  p.bastion ? "堡垒机 · " + bindingLabel(p.bastion) : p.host + ":" + p.port;
 export interface Profile {
+  bastion?: Binding;
   name: string;
   kind: Kind;
   host: string;
@@ -56,6 +70,7 @@ export interface Result {
   originals?: string[];
   fields?: Field[];
   versions?: string[];
+  insertable?: string[];
   object?: string;
   design?: boolean;
   columns: string[];
@@ -82,7 +97,7 @@ export const emptyProfile = (kind: Kind): Profile => ({
 });
 export function api<T>(command: string, args?: Record<string, unknown>) {
   if (!desktop)
-    return Promise.reject(new Error("请在 DataHub 桌面端连接外部数据库"));
+    return Promise.reject(new Error("请在 OpsHub 桌面端连接外部数据库"));
   return invoke<T>(command, args);
 }
 export const demo: Connection = {

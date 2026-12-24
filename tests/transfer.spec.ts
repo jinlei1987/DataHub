@@ -26,6 +26,7 @@ test("跨环境传输预检及确认，深浅色模式", async ({ page }) => {
             return { profiles, drivers: ["mysql", "postgres"] };
           if (cmd === "execute" && args.action === "catalog")
             return {
+              views: [],
               objects: [
                 args.id === "mysql" ? "orders" : "public.archived_orders",
               ],

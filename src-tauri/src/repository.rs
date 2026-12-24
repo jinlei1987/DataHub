@@ -17,7 +17,7 @@ impl Repository {
          deleted INTEGER NOT NULL DEFAULT 0, user_deleted INTEGER NOT NULL DEFAULT 0);
          CREATE INDEX IF NOT EXISTS idx_dh_active ON dh_connection(deleted,user_deleted,created_at);")
     }
-    fn open(&self) -> Result<Connection> {
+    pub(crate) fn open(&self) -> Result<Connection> {
         Connection::open(&self.0).map_err(|_| FAILED.into())
     }
     pub fn list(&self) -> Result<Vec<Value>> {
@@ -40,26 +40,51 @@ impl Repository {
             })
             .collect()
     }
+    #[cfg(test)]
     pub fn insert(&self, p: &Profile, password: Option<&str>) -> Result<String> {
+        // 测试夹具模拟项目功能引入前保存的无归属连接。
+        self.insert_profile(p, password, None)
+    }
+    pub fn insert_project(
+        &self,
+        p: &Profile,
+        password: Option<&str>,
+        project: &str,
+    ) -> Result<String> {
+        self.require_project(project)?;
+        self.insert_profile(p, password, Some(project))
+    }
+    fn insert_profile(
+        &self,
+        p: &Profile,
+        password: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<String> {
         p.validate()?;
         let id = uuid::Uuid::new_v4().to_string();
         let config = serde_json::to_string(p).map_err(|_| FAILED)?;
-        let db = self.open()?;
+        let mut db = self.open()?;
         if let Some(secret) = password {
             set_generic_password(STORE, &id, secret.as_bytes())
                 .map_err(|_| "保存到系统凭据存储失败，请取消记住密码后重试")?
         }
-        if db
-            .execute(
+        let result = (|| -> Result<()> {
+            let tx = db.transaction().map_err(|_| FAILED)?;
+            tx.execute(
                 "INSERT INTO dh_connection (id,profile,remembered) VALUES (?1,?2,?3)",
                 params![id, config, password.is_some()],
             )
-            .is_err()
-        {
+            .map_err(|_| FAILED)?;
+            if let Some(project) = project {
+                crate::ops::repository::link(&tx, &id, project)?;
+            }
+            tx.commit().map_err(|_| FAILED.to_string())
+        })();
+        if let Err(e) = result {
             if password.is_some() {
                 let _ = delete_generic_password(STORE, &id);
             }
-            return Err(FAILED.into());
+            return Err(e);
         }
         Ok(id)
     }

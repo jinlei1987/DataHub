@@ -43,6 +43,11 @@ test.beforeEach(async ({ page }) => {
               return structuredClone({
                 profiles: [{ id: "p", profile, remembered: false }],
                 drivers: ["mysql", "mongo", "redis"],
+                ops: {
+                  projects: [{ id: "p", name: "测试项目" }],
+                  assets: [],
+                  links: [],
+                },
               });
             case "driver_list":
               return structuredClone({

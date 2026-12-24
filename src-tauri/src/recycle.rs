@@ -48,7 +48,13 @@ impl Service {
         p: &Profile,
         password: &str,
     ) -> Result<MultiplexedConnection> {
-        let mut conn = redis_connection(p, password).await.map_err(|_| PASSWORD)?;
+        let mut conn = redis_connection(p, password).await.map_err(|e| {
+            if p.bastion.is_some() {
+                e
+            } else {
+                PASSWORD.into()
+            }
+        })?;
         let mut auth = redis::cmd("AUTH");
         // 仅采用默认用户的单参数认证，拒绝没有设置密码的实例。
         auth.arg(password)
@@ -221,6 +227,14 @@ impl Service {
                                     .collect::<Vec<_>>())
                             };
                         }
+                        if row["kind"] == "design" {
+                            row["diff"] = serde_json::json!(change["design"]["columns"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|c| c.as_str().unwrap_or_default())
+                                .collect::<Vec<_>>());
+                        }
                         if row["kind"] == "schema" {
                             row["diff"] = serde_json::json!(change["edits"]
                                 .as_array()
@@ -241,9 +255,14 @@ impl Service {
                         if change["addOnly"] == true {
                             row["kind"] = Value::String("add".into());
                         }
-                        if row["kind"] == "add" {
+                        if row["kind"] == "add" || row["kind"] == "design" {
+                            let fields = if row["kind"] == "design" {
+                                &change["definition"]["original"]["fields"]
+                            } else {
+                                &change["definition"]
+                            };
                             row["previousFields"] = Value::Array(
-                                change["definition"]
+                                fields
                                     .as_array()
                                     .into_iter()
                                     .flatten()

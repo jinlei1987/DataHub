@@ -5,11 +5,17 @@ async function start(page: Page) {
 }
 async function menu(page: Page, index: number, label: string) {
   await page.locator(".tab").nth(index).click({ button: "right" });
-  await page
+  const command = page
     .locator(".tab-command:visible")
     .filter({ hasText: label })
-    .last()
-    .click();
+    .last();
+  // 右键菜单挂载后会先定位再展开，等动画结束再让浏览器实际点击。
+  await expect(command).toBeVisible();
+  await expect(
+    command.locator("xpath=ancestor::div[contains(@class,'ant-dropdown')][1]"),
+  ).not.toHaveClass(/ant-slide-up-enter/);
+  await command.click();
+  await expect(page.locator(".tab-command:visible")).toHaveCount(0);
 }
 test("右键以点击的标签为准，批量关闭和空工作区", async ({ page }) => {
   const errors: string[] = [];

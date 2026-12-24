@@ -36,6 +36,14 @@ record ColumnInfo(
             Pattern.compile(
                     "(?iu)password|passwd|passphrase|token|secret|api_?key|private_?key|credential|口令|密码|密钥|身份证|手机号");
 
+    boolean supported() {
+        return TYPES.contains(base);
+    }
+
+    boolean insertable() {
+        return !generated && !sensitive(name) && supported();
+    }
+
     static boolean sensitive(String name) {
         return PRIVATE.matcher(name).find();
     }

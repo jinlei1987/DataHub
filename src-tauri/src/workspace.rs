@@ -10,7 +10,7 @@ pub fn can_leave() -> bool {
     }
     let confirmed = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
-        .set_title("退出 DataHub？")
+        .set_title("退出 OpsHub？")
         .set_description(
             "当前存在未保存内容或正在运行的任务。退出将丢失草稿，已提交的数据库操作不会撤销。",
         )
@@ -72,7 +72,7 @@ pub async fn query_archive(
     service: tauri::State<'_, crate::service::Service>,
     content: Option<String>,
 ) -> Result<Option<String>, String> {
-    let dialog = rfd::AsyncFileDialog::new().add_filter("DataHub 加密查询", &["dhquery"]);
+    let dialog = rfd::AsyncFileDialog::new().add_filter("OpsHub 加密查询", &["dhquery"]);
     let check = |path: &std::path::Path| -> Result<(), String> {
         if !path
             .extension()

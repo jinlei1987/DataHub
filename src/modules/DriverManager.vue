@@ -239,7 +239,7 @@ onUnmounted(() => {
       </template>
       <template v-else-if="removing">
         <strong>移除 {{ driverLabel(removing) }}？</strong>
-        <p>只移除 DataHub 内的驱动副本，保留导入时选择的原文件。</p>
+        <p>只移除 OpsHub 内的驱动副本，保留导入时选择的原文件。</p>
         <div class="actions">
           <a-button @click="removing = undefined">取消</a-button
           ><a-button danger @click="action('remove', removing)"

@@ -117,7 +117,8 @@ impl Service {
         if old.kind != p.kind {
             return Err("变更数据库类型请新建连接".into());
         }
-        let moved = old.host != p.host
+        let moved = !crate::bastion::same_target(&old.bastion, &p.bastion)
+            || old.host != p.host
             || old.port != p.port
             || old.database != p.database
             || old.server != p.server

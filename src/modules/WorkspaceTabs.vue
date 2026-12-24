@@ -3,21 +3,26 @@ import { shortcut } from "../api/client";
 import { ref, watch } from "vue";
 import { Dropdown as ADropdown, Modal as AModal } from "ant-design-vue";
 import {
+  LayoutDashboard,
+  Sparkles,
   FileCode2,
-  Table2,
+  MessageSquare,
   Columns3,
   Loader2,
   X,
   Plus,
   ChevronDown,
-  Undo2,
 } from "lucide-vue-next";
-import { useWorkspace } from "../stores/workspace";
+import { OBJECT_TYPES } from "./object-types";
+import { useWorkspace, type Tab } from "../stores/workspace";
 import TabMenu from "./TabMenu.vue";
+import { useOps, icons } from "../stores/ops";
+import { mask } from "../api/privacy";
+const hub = useOps();
 const ws = useWorkspace(),
   strip = ref<HTMLElement>();
 watch(
-  () => ws.active,
+  () => [ws.active, hub.page],
   () =>
     strip.value
       ?.querySelector(".active")
@@ -45,13 +50,58 @@ function rename() {
     ws.rename = "";
   }
 }
+function tabKind(t: Tab) {
+  if (t.view === "design") return "design";
+  const name = ws.tabObject(t);
+  return name ? ws.objectKind(t.id, name) : "query";
+}
+const tabTypes = {
+  ...OBJECT_TYPES,
+  design: { icon: Columns3, title: "设计表" },
+  query: { icon: FileCode2, title: "查询" },
+};
+function tabCaption(tab: (typeof hub.tabs)[number]) {
+  return hub.caption({ ...tab.asset, name: hub.tabName(tab) });
+}
 function duplicate(name: string) {
   return ws.tabs.filter((t) => t.name === name).length > 1;
 }
 </script>
 <template>
-  <nav class="tabs" aria-label="工作区标签">
-    <div class="tab-scroll" ref="strip">
+  <nav data-tauri-drag-region class="tabs" aria-label="工作区标签">
+    <button
+      class="space-home"
+      :aria-pressed="hub.page === 'home' || hub.page === 'models'"
+      @click="hub.ai ? hub.modelCenter() : hub.overview()"
+      :title="hub.ai ? '返回模型服务' : '返回项目概览'"
+    >
+      <component :is="hub.ai ? Sparkles : LayoutDashboard" />
+      <span v-if="hub.page === 'home' || hub.page === 'models'">{{
+        hub.ai ? "AI 中心" : "项目概览"
+      }}</span>
+    </button>
+    <div class="tab-scroll" ref="strip" data-tauri-drag-region>
+      <button
+        class="tab"
+        v-for="tab in hub.tabs"
+        :key="tab.key"
+        :class="{ active: hub.page === tab.key }"
+        :aria-pressed="hub.page === tab.key"
+        :title="mask(tabCaption(tab))"
+        @click="hub.activate(tab.key)"
+        @auxclick.middle.prevent="hub.close(tab.key)"
+      >
+        <component
+          :is="
+            tab.asset.kind === 'model' ? MessageSquare : icons[tab.asset.kind]
+          "
+        /><span>{{ mask(hub.tabName(tab)) }}</span>
+        <X
+          class="close"
+          aria-label="关闭资源标签"
+          @click.stop="hub.close(tab.key)"
+        />
+      </button>
       <a-dropdown
         v-for="t in ws.tabs"
         :key="t.key"
@@ -65,14 +115,12 @@ function duplicate(name: string) {
           @dragend="drag = ''"
           @dragover.prevent
           @drop.prevent="move(t.key)"
-          :class="{ active: t.key === ws.active }"
-          :aria-pressed="t.key === ws.active"
+          :class="{ active: !hub.page && t.key === ws.active }"
+          :aria-pressed="!hub.page && t.key === ws.active"
+          :data-object-kind="tabKind(t)"
           :title="
-            (t.view === 'query'
-              ? ''
-              : t.view === 'design'
-                ? '设计表 · '
-                : '表数据 · ') +
+            tabTypes[tabKind(t)].title +
+            ' · ' +
             t.name +
             ' · ' +
             ws.connections.find((c) => c.id === t.id)?.profile.name
@@ -81,11 +129,8 @@ function duplicate(name: string) {
           @mousedown.middle.prevent
           @auxclick.middle.prevent="ws.close(t.key)"
         >
-          <Loader2 v-if="t.running" class="spin" /><Table2
-            v-else-if="t.view === 'data'"
-          /><Columns3 v-else-if="t.view === 'design'" /><FileCode2
-            v-else
-          /><span
+          <Loader2 v-if="t.running" class="spin" />
+          <component v-else :is="tabTypes[tabKind(t)].icon" /><span
             >{{ t.pinned ? "◆ " : "" }}{{ t.name
             }}{{
               duplicate(t.name)
@@ -106,11 +151,15 @@ function duplicate(name: string) {
         </template>
       </a-dropdown>
     </div>
-    <button :title="shortcut('新建查询 ⌘ T')" @click="ws.create(ws.current.id)">
+    <button
+      v-if="!hub.page"
+      :title="shortcut('新建查询 ⌘ T')"
+      @click="ws.newQuery()"
+    >
       <Plus />
     </button>
-    <span class="spacer" />
-    <a-dropdown :trigger="['click']" placement="bottomRight">
+    <span class="spacer" data-tauri-drag-region />
+    <a-dropdown v-if="!hub.page" :trigger="['click']" placement="bottomRight">
       <button title="标签页操作" aria-label="标签页操作">
         <ChevronDown />
       </button>
@@ -118,6 +167,14 @@ function duplicate(name: string) {
         <TabMenu :anchor="ws.active" />
       </template>
     </a-dropdown>
+    <button
+      v-else
+      title="查找标签"
+      aria-label="查找标签"
+      @click="ws.findTabs = true"
+    >
+      <ChevronDown />
+    </button>
   </nav>
   <a-modal
     :open="!!ws.rename"
@@ -137,6 +194,20 @@ function duplicate(name: string) {
       placeholder="标签或表名"
       v-model="term"
     />
+    <button
+      v-for="tab in hub.tabs.filter((t) =>
+        tabCaption(t).toLowerCase().includes(term.toLowerCase()),
+      )"
+      :key="tab.key"
+      @click="
+        hub.activate(tab.key);
+        ws.findTabs = false;
+      "
+    >
+      <component
+        :is="tab.asset.kind === 'model' ? MessageSquare : icons[tab.asset.kind]"
+      />{{ mask(tabCaption(tab)) }}
+    </button>
     <div
       v-for="t in ws.tabs.filter((t) =>
         (t.name + ' ' + (t.object || ''))
@@ -151,26 +222,11 @@ function duplicate(name: string) {
           ws.findTabs = false;
         "
       >
-        {{ t.name }} ·
+        <component :is="tabTypes[tabKind(t)].icon" /> {{ t.name }} ·
         {{ ws.connections.find((c) => c.id === t.id)?.profile.name }}
       </button>
     </div></a-modal
   >
-  <section v-if="!ws.tab" class="workspace-empty">
-    <FileCode2 />
-    <h3>暂无打开的查询</h3>
-    <p class="muted">
-      从左侧选择对象，或在「{{ ws.current.profile.name }}」中新建查询。
-    </p>
-    <div class="actions">
-      <button class="primary" @click="ws.create(ws.current.id)">
-        <Plus />新建查询
-      </button>
-      <button v-if="ws.closed.length" @click="ws.reopen()">
-        <Undo2 />重新打开「{{ ws.closed[0].name }}」
-      </button>
-    </div>
-  </section>
   <a-modal
     :open="!!ws.prompt"
     :title="
@@ -216,21 +272,5 @@ function duplicate(name: string) {
   background: var(--accent);
   border-radius: 50%;
   flex: none;
-}
-.workspace-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  gap: var(--pad);
-}
-.workspace-empty > svg {
-  color: var(--accent);
-  --icon: calc(var(--xl) * 2);
-}
-.workspace-empty h3,
-.workspace-empty p {
-  margin: 0;
 }
 </style>
