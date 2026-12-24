@@ -1,97 +1,126 @@
-# DataHub 0.7.1 · macOS 自用预览版
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="84" alt="DataHub">
+</p>
+<h1 align="center">DataHub</h1>
+<p align="center">数据库客户端</p>
+<p align="center">
+  <a href="#下载安装">下载 v0.7.2</a> ·
+  <a href="docs/guide.md">使用指南</a> ·
+  <a href="https://github.com/jinlei1987/DataHub/issues">反馈问题</a> ·
+  <a href="#投币支持">投币支持</a>
+</p>
 
-本机在项目目录运行 `open release/0.7.1/DataHub.app`。使用本地临时签名，未做 Apple 公证。应用自带 Java 17，右下角显示版本号。点击左上角侧栏按钮或按 ⌘B 可收起和展开连接列表，保留搜索条件。内置零售示例可离线试用，外部连接由用户新建，不会自动读取 Docker 凭据。
+在同一个窗口里查数据、改表结构、做跨库传输。点击表名打开数据，右键「设计表」调整字段，只有新建查询时才显示 SQL 编辑器。
 
-[0.7.0 的 50 项功能核对与验证范围](docs/0.7.0.md)
+**装好就能试用，无需部署 DataHub 服务端。** 内置零售示例可以离线运行。连接自己的数据库时，客户端从本机直连目标实例。安装包自带 Java 17 运行时，无需另装 JDK 或 Docker。
 
-新连接和再次认证默认勾选「长期记住密码」。验证通过后使用 macOS 钥匙串，断开、重启后可以复用。旧会话不会自动迁移。取消勾选并保存后只在当前会话使用。系统可能在更换本机签名版本后再次询问授权。编辑、传输、Redis 删除和修改仍需核对目标并重新输入密码。
+![在零售示例中查询订单，结果表头同时显示字段名和注释](docs/screenshots/query.png)
 
-## 当前能力
+## 下载安装
 
-「环境」仅用于分类和显示。标记为本地、测试或生产的连接提供相同功能，实际目标由连接地址、端口和数据库决定。生产标签不会阻止写入。请在提交前核对目标，按需使用只读账号。
+| 平台 | 安装包 | 安装方法 |
+| --- | --- | --- |
+| macOS 13 及以上 · Apple Silicon | [下载 ARM64 DMG](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/DataHub-0.7.2-macOS-arm64.dmg) | 打开磁盘映像，将 DataHub 拖到「应用程序」 |
+| Windows · x64 | [下载 x64 EXE](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/DataHub-0.7.2-Windows-x64-setup.exe) | 运行安装向导，缺少 WebView2 时需联网安装该组件 |
 
-- 明暗主题、连接和对象搜索、标签页、面板缩放、选区运行、SQL 格式化、取消查询和最近 50 条会话历史。右上角月亮和太阳切换主题，设置保存在本机。默认不持久化查询。可在历史抽屉手动保存加密查询存档，恢复时不执行。
-- 表格预览、筛选、页内排序、复制和 CSV 导出。表页可跨页导出最多 1 万行。SQL 每条最多 500 行，MongoDB 每页最多 500 条，Redis 有限次 SCAN 抽样，可能看不到部分键。常见手机、身份证号码和密码字段做展示脱敏，无法覆盖所有别名和嵌套表示。
-- 关系库支持受限 SELECT、只读 CTE 和估算计划。MySQL、PostgreSQL 另有参数化脚本入口。使用只读账号，确认服务端权限和网络加密。客户端检查无法保证视图或用户定义表达式没有副作用。MongoDB 首行填集合名，后面填写 JSON 查询条件。Redis 输入 SCAN 模式，或通过专用确认流程删除一个键。
-- 已对 MySQL、PostgreSQL、DM8、KingbaseES V8、Redis、MongoDB 做联调。GBase 8s 仅验证驱动加载和 URL，8a、8c 待提供驱动。详见[联调说明](docs/connections.md)、[厂商资料清单](docs/vendor-request.md)和[后续计划](docs/plan.md)。完整表设计、同步、完整备份、导入、SSH 隧道、跨查询事务等尚未完成。
+[查看发布说明](https://github.com/jinlei1987/DataHub/releases/tag/v0.7.2) · [下载 SHA-256 校验文件](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/SHA256SUMS.txt)
 
-## 编辑连接和管理驱动
+Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签名。系统可能提示无法验证开发者或发布者，请核对下载来源和文件校验值。
 
-- 右击侧栏中自己保存的连接，选「编辑连接」。类型固定，名称、环境、地址、端口、库名、账号、驱动以及该引擎支持的 TLS 选项可以修改。保存时验证新配置，验证失败保留旧配置。示例库不支持修改。
-- 只改名称或环境时，密码留空可使用会话或钥匙串中的原凭据。修改目标、账号、驱动或 TLS 时需要重新输入密码。存在未处理的回收副本时，禁止改目标或账号，请使用「复制连接」。改目标后保留 SQL 文本，清空旧结果，执行前请核对目标。
-- 在新建或编辑连接时点击「驱动版本」右上角的「管理」，选择或拖入一个可信的独立 JDBC JAR（最大 64 MiB）。核对文件、版本、类名、SHA-256，点击「信任并加载」。应用先只读检查，确认后才加载驱动。驱动会以当前用户权限运行，能接触连接密码与数据。Redis 和 MongoDB 无需 JDBC。
-- 「测试加载」检查驱动和 URL 格式，「测试连接」还会验证数据库登录。默认版本仅用于新连接，旧连接继续使用原版本。缺少所选驱动时不会自动切换。移除驱动前先解除已有连接和默认版本的引用。只移除本机应用内副本，保留原文件。
-- 驱动目录为 `~/Library/Application Support/dev.datahub.desktop/drivers/<数据库类型>/`。应用自行维护版本文件和摘要，无需手动复制。配置记录只保存自定义版本的标识。
+## 第一次打开
 
-## 表数据与结构
+1. 在左侧「示例查询」下打开「区域销售额」，点击「运行」，可以看到各地区已完成订单的数量和金额。
+2. 点击结果表头排序，或选中一块数据，右键复制为 JSON。示例数据保存在内存中，试用无需数据库账号。
+3. 准备接入自己的数据库时，点右上角「新建连接」，选择类型，填入地址、端口和登录信息，先「测试连接」，再「保存并连接」。
 
-MySQL 和 PostgreSQL 的表数据、表结构和即席查询使用独立标签页。同一连接下重复打开同一表的同一视图会切换到已有标签页。
+### 哪些数据库能直接连？
 
-- 点击表名或右键「打开」进入全高数据网格。MySQL 和 PostgreSQL 默认每页 50 行。支持按列条件和跨页排序，搜索框仅查本页。F2 可暂存本页多格修改。点「设计表」可切到结构页。
-- 右键「设计表」直接读取系统目录，按字段名、类型或注释搜索。点击字段名单元格、类型下拉框、长度或精度、小数位、允许空、默认值和注释即可编辑。改动保留在当前标签，右键可撤销单行。点「保存」或按 ⌘S 统一核对差异和 SQL。离开应用前请保存草稿。
-- 「新建查询」提供 SQL 编辑器、运行、格式化和结果集。表页不响应 ⌘ Enter，不向查询历史加入自动预览。重新打开已关闭的表页后需点加载，查询草稿继续保留在当前会话。
+| 数据库 | 公开安装包 | 可用范围 |
+| --- | --- | --- |
+| PostgreSQL | 已带 JDBC 驱动 | 查询、表数据编辑、表设计、数据传输 |
+| Redis | 直接连接 | 浏览键、查看 TTL、编辑字符串、受保护的单键删除和恢复 |
+| MongoDB | 直接连接 | 文档查询、投影、排序、查看索引 |
+| MySQL | 需导入 MySQL Connector/J | 查询、表数据编辑、表设计、数据传输 |
+| 达梦 DM8、人大金仓 KingbaseES V8 | 需导入对应 JDBC 驱动 | 对象浏览、受限只读查询 |
+| GBase 8a、8s、8c | 需导入对应 JDBC 驱动 | 8s 已验证驱动加载和地址格式，三个版本均待真库验证 |
 
-- 右击连接可新建查询、刷新、编辑、复制连接配置或断开。副本不携带密码。右击表可打开、设计或复制表名。右击表头可复制字段名、切换第二行注释，偏好保存在本机。驱动未提供来源或注释时只显示列名，表达式不猜测注释。复制与 CSV 使用列名。
-- 从对象树打开 MySQL 或 PostgreSQL 普通表，双击单元格或右击选择编辑、设为 NULL。仅支持原样单表预览和部分文本、数字、日期及布尔类型。主键、生成列、已识别的敏感值、无主键表及复杂查询结果不可编辑。复制值和复制行使用页面脱敏结果。
-- 既有列支持 VARCHAR 与 TEXT 互转、整数类型间转换和 DECIMAL 精度调整。保留可识别的 MySQL 字符集、排序规则及无符号属性。主键不能改类型或允许空。生成列、敏感字段、特殊默认表达式和无法安全重建的属性只读。新增列须可空。预览、提交和恢复均检查定义或数据冲突，收窄类型及改非空可能扫描表，超时即停止检查。
-- 可选择无默认值、NULL、常量或时间列的 CURRENT_TIMESTAMP。文本常量留空表示空字符串。系统目录可能把显式 NULL 归为无默认值，两者语义相同时不会单独写入。MySQL TEXT 不提供常量默认值。不接受自定义 SQL 表达式。
-- 输入当前连接密码提交，预览 5 分钟有效。写入前在本机加密备份并读回验证。行修改使用主键和原行校验，写后值不一致则回滚。结构变更可能锁表。MySQL 使用 LOCK TABLES 写锁和单条 ALTER TABLE，DDL 隐式提交。PostgreSQL 使用事务和排他锁。请确保账号具有相应权限并避开业务高峰，改名可能影响外部 SQL。
-- 7 天内可从回收站恢复原值及原有字段定义。出现冲突则停止。混合修改中的新增列保留，只有新增列时不提供恢复。副本不含完整建表 DDL、索引和全表数据。提交状态未知请先核对原表与副本。
-- 退回旧版前先用 0.7.1 处理需要恢复的批量编辑、Redis 修改和传输核对副本。保留 SQLite 和钥匙串，退出后从废纸篓恢复 0.7.0 或用提交 `e27506d` 重新构建。回退客户端不会撤销已提交的数据库变更。
+**导入驱动**时，在「新建连接」中选好数据库类型，点「驱动版本」旁的「管理」，选择或拖入厂商提供的独立 JAR。核对来源、类名和摘要后点「信任并加载」。驱动会在本机执行，请只使用可信文件。「测试加载」检查驱动，「测试连接」才会登录数据库。详见[驱动管理与连接设置](docs/guide.md#编辑连接和管理驱动)。
 
-参见 [与 Navicat 17 的工作流程对照](docs/navicat-gap.md)，其中列出了当前限制和验收示例。
+## 常用操作
 
-## 标签页
+- **查询**　运行选区或当前语句，格式化 SQL，查看历史，按需加密保存查询。编辑器支持受限只读查询，写入请走专用界面。
+- **看表**　按字段筛选、跨页排序、冻结或隐藏列。表头可同时显示字段名和注释，支持选区复制和 CSV 导出。
+- **改数据**　从对象树打开有主键的普通表，双击单元格编辑，或按 `F2` 暂存同页多处修改，提交前核对差异。
+- **设计表**　在网格内编辑字段名、类型、长度、精度、可空性、默认值和注释。多处修改可一起预览 SQL。可能截断数据或无法安全重建的变更会被拦截。
+- **传输数据**　在 MySQL 和 PostgreSQL 之间按列映射，预检后逐表追加到已有目标表。单表最多 1 万行，目标须有主键。
 
-右键标签以它为操作对象，标签栏右端菜单以当前标签为操作对象。可关闭当前、其他、左侧、右侧或全部标签。支持中键关闭，修改过的标签带有圆点。批量操作只确认一次，取消时保留正在执行的查询。确认后请求停止对应查询，远端任务是否立即停止取决于驱动。
+<details>
+<summary>查看深色主题下的表设计页</summary>
 
-- ⌘ W 关闭当前，⇧ ⌘ W 关闭全部，⌘ T 新建查询。
-- ⇧ ⌘ T 重新打开最近关闭的标签。仅在内存保留最近 20 个标签的查询文本和打开位置，不保留查询结果，不自动执行。断开连接会清空关联草稿。
-- 关闭全部后保留原连接和空工作区。关闭窗口或正常退出时检查未保存标签和运行中查询，支持取消退出。强制退出及断电仍可能丢失草稿。
+![示例表设计，可直接调整字段属性](docs/screenshots/design-dark.png)
 
-## 数据传输
+</details>
 
-打开两端连接后，在顶栏选择「数据传输」，依次选择源连接、源表、目标连接、目标表并预检。支持 MySQL 和 PostgreSQL 连接，可跨环境传输。每次复制一张普通表到已有表，按列名自动匹配，要求字段一一对应、类型兼容。目标 MySQL 表须为 InnoDB。拒绝系统表和检测到的目标端触发器、分区及规则。请确保账号能读取完整元数据，并使用无触发器、无副作用的普通表。支持多表队列和自定义列映射，逐表核对并验密。目标须有主键。特殊类型、二进制列及自动建表受限。
+| 快捷操作 | macOS | Windows |
+| --- | --- | --- |
+| 新建连接 / 新建查询 | ⌘N / ⌘T | Ctrl+N / Ctrl+T |
+| 运行选区或全文 | ⌘Enter | Ctrl+Enter |
+| 运行光标所在语句 | ⇧⌘Enter | Ctrl+Shift+Enter |
+| 保存 SQL 文件或预览表设计变更 | ⌘S | Ctrl+S |
+| 切换侧栏 | ⌘B | Ctrl+B |
+| 恢复刚关闭的标签 | ⇧⌘T | Ctrl+Shift+T |
 
-预检最多 1 万行、20 万个单元格、128 列、400 万字符，任何一项超出上限均停止，不做部分导入。预检保留 5 分钟内存快照，不经过结果页脱敏。请先确认数据可以原样写入目标库。输入目标连接密码确认追加，单次令牌无法重放。发生主键冲突等写入错误时整批回滚。超时、连接中断或提交结果未知时请先核对目标表。提交前加密保存原始传输快照 7 天，回收站可按主键查询一致、缺失和不同的记录数。**追加成功后不能通过回收站自动删行。** 传输前请备份目标表。环境由连接配置指定，不能代替服务端授权。
+## 写入与恢复
 
-## 删除保护与恢复
+「本地」「测试」「生产」只用于分组。**标为生产的连接也能写入**，请核对实际地址、库名和账号权限。只查数据时建议使用只读账号。
 
-在 Redis 连接输入单条 `DEL 键名` 或点击 Redis 结果行的删除按钮。弹窗显示目标和影响范围，输入当前密码后通过新连接再次认证。仅支持带密码的 Redis 7+ 单机默认用户，需要 ACL DRYRUN、EVAL、DUMP、RESTORE 等权限。密钥保存在 macOS 钥匙串，SQLite 先写入加密副本再读回核验。执行删除前原子核对键值和过期时间。限制为字符串、列表、集合、有序集合、哈希，内存或序列化体积超出 1 MiB 时阻止删除。无密码连接、批量删除、SQL DELETE、DROP 和编辑器中的其他写入暂不开放。
+默认长期记住已验证的密码，可在连接时取消。凭据保存在 macOS 钥匙串或 Windows 凭据管理器。受支持的写入会再次验密，并在本机保存加密副本。
 
-回收站按成功删除时间保留 168 小时。每分钟及启动和列表刷新时清理到期数据。退出期间到期的副本在下一次启动时清理。恢复和永久清除只弹确认框，无二次密码。恢复复用原连接认证，未记住密码且会话已失效时需先重新连接。恢复仅写入不存在的键，并从快照剩余 TTL 重新计时。恢复成功、永久清除或到期时清空本机密文，保留状态和时间记录。手动清除不可撤销。操作超时请先核查原键和待核实记录，避免重复执行。
+回收站保留 7 天。恢复和永久清除需要确认，退出期间到期的副本在下次启动时清理。**新增列不会自动删除，传输副本只用于对账，不能撤销已追加的行。** 重要变更前请另做数据库备份。详见[恢复条件和限制](docs/guide.md#删除保护与恢复)。
 
-连接配置和回收站在 `~/Library/Application Support/dev.datahub.desktop/workspace.sqlite`。请勿删除该文件和钥匙串中的 dev.datahub.recycle 项，否则可能无法恢复。默认使用 macOS 钥匙串长期记住连接密码，可取消。应用仅保护通过本客户端执行的受支持操作。
+## 从源码运行
 
-## 本机构建和验证
+只使用客户端可跳过本节。开发环境需要 Node.js 24、pnpm 11.2.2、JDK 17、Rust 和平台编译工具。Mac 使用 Xcode 命令行工具，Windows 使用 MSVC 和 Windows SDK。
 
-使用 Node.js 24、pnpm、JDK 17、Rust 和 Xcode 命令行工具。在项目根目录执行。
+在全新检出的项目目录中执行以下命令。公开构建要求 `src-tauri/resources` 和 `jdbc-service/target/classes` 尚未创建，避免混入本地驱动。
 
 ```sh
-source "$HOME/.cargo/env"
 pnpm install --frozen-lockfile
-# 若使用厂商提供的配套驱动，预先设置 KINGBASE_JDBC_JAR、GBASE8S_JDBC_JAR 为本地 JAR 的绝对路径
+# macOS 终端执行下一行，Windows PowerShell 改用 $env:DATAHUB_PUBLIC_BUILD = "1"
+export DATAHUB_PUBLIC_BUILD=1
 pnpm jdbc
+pnpm exec tauri dev
+```
+
+<details>
+<summary>提交前检查与打包</summary>
+
+沿用上一步生成的 JDBC 资源，关闭开发窗口后在项目根目录运行。界面测试使用 Chromium 和模拟的外部连接，真库验证另见[联调说明](docs/connections.md)。
+
+```sh
 pnpm test
-pnpm build && pnpm test:ui
-(cd src-tauri && cargo test --locked && cargo test --locked driver_cycle -- --ignored && cargo clippy --all-targets -- -D warnings)
-pnpm desktop
+pnpm build
+pnpm exec playwright install chromium
+pnpm test:ui
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml driver_cycle -- --ignored
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-运行 `pnpm bundle` 生成 `src-tauri/target/release/bundle/macos/DataHub.app`。如需本机临时签名，在启动前执行以下命令。
+Mac 可运行 `pnpm exec tauri build --bundles app`。Windows 安装程序的完整构建步骤见 [Windows x64 工作流](.github/workflows/windows.yml)。用成功的构建编号运行[安装检查](.github/workflows/windows-install.yml)，可以在干净的 Windows 主机上验证安装和启动。本机调试厂商驱动和隔离库测试见[开发说明](docs/guide.md#本地开发与验证)。
 
-```sh
-app="src-tauri/target/release/bundle/macos/DataHub.app"
-codesign --force --sign - --timestamp=none "$app"
-codesign --verify --deep --strict "$app"
-```
+</details>
 
-本地真库测试独立于常规测试。仅在专用 dev-redis-guard 上运行下面的恢复测试，使用自动过期随机测试键、临时 SQLite 和测试专用内存密钥，未覆盖 macOS 钥匙串授权弹窗。UI 测试使用模拟 IPC，服务层另有真实数据库集成测试。
+[功能核对清单](docs/0.7.0.md) · [开发计划](docs/plan.md) · [提交问题](https://github.com/jinlei1987/DataHub/issues)
 
-```sh
-(cd src-tauri && DATAHUB_GUARD_PASSWORD="$(awk '/^requirepass /{print $2}' "$HOME/docker/redis-guard/redis.conf")" cargo test --locked redis_recycle_cycle -- --ignored)
-```
+反馈时请附上客户端版本、操作系统、数据库类型和复现步骤。请遮挡地址、账号、密码和业务数据。
 
-[图标备选预览](docs/icons/options.png)展示了不同主题和尺寸，默认轨道 D。
+## 投币支持
 
-回滚时先核查回收站中仍需恢复的数据，退出应用，保留本地 SQLite、钥匙串项与 Docker 数据目录，再换回原客户端。新增容器可按[联调说明](docs/connections.md)单独停止。没有修改既有数据库表结构。
+如果 DataHub 帮你省了时间，欢迎投币支持我继续开发。金额随意，完全自愿，不投币也可以正常使用全部功能。
+
+用得顺手，给项目点个 Star，或者告诉我哪里还可以改进，也很有帮助。谢谢你！
+
+| 微信支付 | 支付宝 |
+| :---: | :---: |
+| <a href="docs/support/wechat.jpg"><img src="docs/support/wechat.jpg" height="300" alt="微信支付收款码，点击查看原图"></a> | <a href="docs/support/alipay.jpg"><img src="docs/support/alipay.jpg" height="300" alt="支付宝收款码，点击查看原图"></a> |

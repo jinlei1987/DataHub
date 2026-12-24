@@ -1,0 +1,67 @@
+name: Windows installation check
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Successful Windows x64 build run ID on main
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Download a trusted build from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.run }}
+        run: |
+          if ($env:BUILD_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_ID" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/windows.yml' -or $run.event -ne 'workflow_dispatch' -or
+              $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected build' }
+          gh run download $env:BUILD_ID --name DataHub-Windows-x64 --dir installer
+      - name: Install and verify packaged resources
+        env:
+          DATAHUB_PUBLIC_BUILD: '1'
+        run: |
+          $setup = @(Get-ChildItem installer -Filter *.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          $dest = Join-Path $env:RUNNER_TEMP 'DataHub'
+          Write-Host (Get-FileHash $setup[0].FullName -Algorithm SHA256).Hash
+          $install = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S',"/D=$dest" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $env:DATAHUB_TEST_RESOURCES = Join-Path $dest 'resources'
+          $drivers = @(Get-ChildItem "$dest/resources/drivers" -Filter *.jar -Recurse)
+          if ($drivers.Count -ne 1 -or $drivers[0].Name -ne 'postgresql.jar') { throw 'Unexpected driver' }
+          node --test tests/jdbc.test.mjs
+      - name: Launch in a clean Windows profile
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'DataHub/datahub.exe'
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Seconds 1
+              $app.Refresh()
+              if ($app.HasExited) { throw "App exited with $($app.ExitCode)" }
+              if ($app.MainWindowHandle -ne 0 -and $app.Responding -and
+                  (Test-Path "$env:APPDATA/dev.datahub.desktop/workspace.sqlite")) {
+                Start-Sleep -Seconds 5
+                $app.Refresh()
+                if ($app.HasExited -or !$app.Responding) { throw 'App stopped responding' }
+                Write-Host 'App window responding and workspace initialized'
+                return
+              }
+            }
+            throw 'Window or workspace did not initialize'
+          } finally {
+            if (!$app.HasExited) { $null = $app.CloseMainWindow() }
+          }
