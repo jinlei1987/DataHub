@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut } from "../api/client";
 import {
   Menu as AMenu,
   MenuItem as AMenuItem,
@@ -16,11 +17,11 @@ import { useWorkspace, type CloseScope } from "../stores/workspace";
 const ws = useWorkspace(),
   props = defineProps<{ anchor: string }>();
 const actions = [
-  ["current", "关闭当前标签", X, "⌘ W"],
+  ["current", "关闭当前标签", X, shortcut("⌘ W")],
   ["others", "关闭其他标签", Layers, ""],
   ["left", "关闭左侧标签", PanelLeftClose, ""],
   ["right", "关闭右侧标签", PanelRightClose, ""],
-  ["all", "关闭全部标签", XCircle, "⇧ ⌘ W"],
+  ["all", "关闭全部标签", XCircle, shortcut("⇧ ⌘ W")],
 ] as const;
 function invoke(cmd: string) {
   const key = props.anchor;
@@ -69,7 +70,7 @@ function invoke(cmd: string) {
     <a-menu-item key="search">查找标签</a-menu-item>
     <a-menu-item key="restore" :disabled="!ws.closed.length"
       ><div class="tab-command">
-        <Undo2 />重新打开关闭的标签<kbd>⇧ ⌘ T</kbd>
+        <Undo2 />重新打开关闭的标签<kbd>{{ shortcut("⇧ ⌘ T") }}</kbd>
       </div></a-menu-item
     >
   </a-menu>

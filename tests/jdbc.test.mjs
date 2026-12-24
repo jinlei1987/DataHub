@@ -1,3 +1,6 @@
+import { delimiter } from "node:path";
+const java =
+  process.platform === "win32" ? "runtime/bin/java.exe" : "runtime/bin/java";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -12,7 +15,9 @@ for (const kind of [
   "gbase8s",
   "gbase8c",
 ]) {
-  const optional = !["mysql", "postgres"].includes(kind);
+  const optional =
+    kind !== "postgres" &&
+    (kind !== "mysql" || process.env.DATAHUB_PUBLIC_BUILD === "1");
   test(
     "JDBC URL " + kind,
     { skip: optional && !existsSync(cwd + "/drivers/" + kind) },
@@ -23,7 +28,7 @@ for (const kind of [
       );
       assert.equal(jars.length, 1);
       const inspected = spawnSync(
-        "runtime/bin/java",
+        java,
         ["-cp", "lib/*", "dev.datahub.jdbc.Bridge"],
         {
           cwd,
@@ -48,8 +53,12 @@ for (const kind of [
         database: "example",
       };
       const { stdout, status } = spawnSync(
-        "runtime/bin/java",
-        ["-cp", "lib/*:drivers/" + kind + "/*", "dev.datahub.jdbc.Bridge"],
+        java,
+        [
+          "-cp",
+          "lib/*" + delimiter + "drivers/" + kind + "/*",
+          "dev.datahub.jdbc.Bridge",
+        ],
         {
           cwd,
           input: JSON.stringify({ action: "driver", profile }),
@@ -76,8 +85,12 @@ test("JDBC 在联网前拒绝危险命令", () => {
     "SELECT $$update$$",
   ]) {
     const { stdout } = spawnSync(
-      "runtime/bin/java",
-      ["-cp", "lib/*:drivers/postgres/*", "dev.datahub.jdbc.Bridge"],
+      java,
+      [
+        "-cp",
+        "lib/*" + delimiter + "drivers/postgres/*",
+        "dev.datahub.jdbc.Bridge",
+      ],
       {
         cwd,
         input: JSON.stringify({

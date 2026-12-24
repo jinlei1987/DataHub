@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
 mod bin_store;
+mod credentials;
 mod drivers;
 mod edit;
 mod model;
@@ -8,6 +9,7 @@ mod recycle;
 mod redis_value;
 mod repository;
 mod service;
+#[cfg(target_os = "macos")]
 mod tab_menu;
 mod transfer;
 mod vault;
@@ -301,9 +303,12 @@ fn edit_discard(token: String, service: State<Service>) {
     }
 }
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
         .menu(tab_menu::build)
-        .on_menu_event(tab_menu::handle)
+        .on_menu_event(tab_menu::handle);
+    builder
         .on_window_event(|window, event| {
             drivers::on_drop(window, event);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

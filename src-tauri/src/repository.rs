@@ -1,8 +1,6 @@
+use crate::credentials::{delete_generic_password, get_generic_password, set_generic_password};
 use crate::model::Profile;
 use rusqlite::{params, Connection};
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
-};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -49,7 +47,7 @@ impl Repository {
         let db = self.open()?;
         if let Some(secret) = password {
             set_generic_password(STORE, &id, secret.as_bytes())
-                .map_err(|_| "保存到钥匙串失败，请取消记住密码后重试")?
+                .map_err(|_| "保存到系统凭据存储失败，请取消记住密码后重试")?
         }
         if db
             .execute(
@@ -72,10 +70,10 @@ impl Repository {
     }
     pub fn secret(&self, id: &str) -> Result<String> {
         String::from_utf8(get_generic_password(STORE, id).map_err(|err| {
-            if err.code() == -25300 {
+            if err == crate::credentials::Error::Missing {
                 "需要重新认证"
             } else {
-                "请授权访问 macOS 钥匙串"
+                "请授权访问 系统凭据存储"
             }
         })?)
         .map_err(|_| FAILED.into())
@@ -83,7 +81,7 @@ impl Repository {
     pub fn remove(&self, id: &str) -> Result<()> {
         let (_, remembered) = self.get(id)?;
         if remembered {
-            delete_generic_password(STORE, id).map_err(|_| "无法移除钥匙串凭证")?
+            delete_generic_password(STORE, id).map_err(|_| "无法移除系统凭据存储凭证")?
         }
         self.open()?.execute("UPDATE dh_connection SET remembered=0,user_deleted=1,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[id]).map_err(|_|FAILED)?;
         Ok(())
@@ -115,12 +113,13 @@ impl Repository {
             None => delete_generic_password(STORE, id),
         };
         if changed {
-            write_key(password).map_err(|_| "钥匙串更新失败，未保存连接")?;
+            write_key(password).map_err(|_| "系统凭据存储更新失败，未保存连接")?;
         }
         if tx.commit().is_err() {
-            // SQLite 与钥匙串无法共用事务，数据库失败时补偿钥匙串。
+            // SQLite 与系统凭据存储无法共用事务，数据库失败时补偿系统凭据存储。
             if changed {
-                write_key(old.as_deref()).map_err(|_| "保存失败，请核查钥匙串中的连接密码")?;
+                write_key(old.as_deref())
+                    .map_err(|_| "保存失败，请核查系统凭据存储中的连接密码")?;
             }
             return Err(FAILED.into());
         }

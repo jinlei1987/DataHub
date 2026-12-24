@@ -2,6 +2,10 @@ import { resultCell } from "./sql";
 import type { Definition } from "./schema";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 export const desktop = isTauri();
+export const windows = /Windows/i.test(navigator.userAgent);
+export const credentialStore = windows ? "Windows 凭据管理器" : "macOS 钥匙串";
+export const shortcut = (text: string) =>
+  windows ? text.replace("⇧ ", "Shift + ").replace("⌘ ", "Ctrl + ") : text;
 export const engines = {
   mysql: ["MySQL", 3306, ""],
   postgres: ["PostgreSQL", 5432, "postgres"],

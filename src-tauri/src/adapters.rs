@@ -41,7 +41,14 @@ pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<V
         std::iter::once(dir.join("lib").join("*")).chain(file.map(Path::to_path_buf)),
     )
     .map_err(|_| "驱动路径不合法")?;
-    let mut proc = Command::new(dir.join("runtime/bin/java"))
+    let mut command =
+        Command::new(
+            dir.join("runtime/bin")
+                .join(if cfg!(windows) { "java.exe" } else { "java" }),
+        );
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut proc = command
         .args([
             "-Xmx192m",
             "-Djava.awt.headless=true",

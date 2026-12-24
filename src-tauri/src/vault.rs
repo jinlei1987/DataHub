@@ -1,14 +1,14 @@
-//! 回收副本仅在进程内解密，密钥由 macOS 钥匙串保管。
+//! 回收副本仅在进程内解密，密钥由 系统凭据存储保管。
+use crate::credentials::{get_generic_password, set_generic_password};
 use ring::{
     aead::{self, Aad, LessSafeKey, Nonce, UnboundKey},
     rand::{SecureRandom, SystemRandom},
 };
-use security_framework::passwords::{get_generic_password, set_generic_password};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const STORE: &str = "dev.datahub.recycle";
-const FAIL: &str = "无法验证回收副本或访问钥匙串，已停止操作";
+const FAIL: &str = "无法验证回收副本或访问系统凭据存储，已停止操作";
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Serialize, Deserialize)]
@@ -29,7 +29,7 @@ impl Vault {
         }
         let raw = match get_generic_password(STORE, "master-v1") {
             Ok(bytes) => bytes,
-            Err(err) if err.code() == -25300 => {
+            Err(crate::credentials::Error::Missing) => {
                 let mut bytes = vec![0; 32];
                 SystemRandom::new().fill(&mut bytes).map_err(|_| FAIL)?;
                 set_generic_password(STORE, "master-v1", &bytes).map_err(|_| FAIL)?;

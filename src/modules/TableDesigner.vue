@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut } from "../api/client";
 import { computed, ref, nextTick, watch } from "vue";
 import { Modal, message } from "ant-design-vue";
 import {
@@ -228,7 +229,7 @@ watch(original, () => menu.value?.close());
       <button
         class="save"
         :disabled="!allowed || !dirty"
-        title="预览并保存 ⌘ S"
+        :title="shortcut('预览并保存 ⌘ S')"
         @click="save"
       >
         <Save />保存<span v-if="dirty">{{ dirty }}</span>
@@ -458,7 +459,7 @@ watch(original, () => menu.value?.close());
         <span v-else-if="current && !original[current.i]"
           >新增列允许 NULL，恢复时保留新增列</span
         >
-        <span v-else>直接编辑单元格，按 ⌘ S 预览并保存</span>
+        <span v-else>{{ shortcut("直接编辑单元格，按 ⌘ S 预览并保存") }}</span>
       </footer>
     </template>
     <ObjectDetails ref="info" /><ContextMenu ref="menu" /><SchemaReview

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut } from "../api/client";
 import icon from "../../src-tauri/icons/datahub.svg";
 import { mask } from "../api/privacy";
 import { computed, ref, watch } from "vue";
@@ -36,6 +37,7 @@ import { useWorkspace } from "../stores/workspace";
 import {
   api,
   desktop,
+  credentialStore,
   engines,
   names,
   titleOf,
@@ -594,7 +596,7 @@ defineExpose({ newConnection });
       >
     </div>
     <button class="add" @click="newConnection()">
-      <Plus />新建连接 <kbd>⌘ N</kbd>
+      <Plus />新建连接 <kbd>{{ shortcut("⌘ N") }}</kbd>
     </button>
   </aside>
   <a-modal
@@ -689,7 +691,7 @@ defineExpose({ newConnection });
     </fieldset>
     <div class="security">
       <a-checkbox :disabled="pending" v-model:checked="remember"
-        >长期记住密码（macOS 钥匙串）</a-checkbox
+        >长期记住密码（{{ credentialStore }}）</a-checkbox
       ><a-checkbox
         v-if="['mysql', 'postgres', 'mongo', 'redis'].includes(form.kind)"
         :disabled="pending"
@@ -746,7 +748,7 @@ defineExpose({ newConnection });
         :visibility-toggle="false"
       />
       <a-checkbox :disabled="pending" v-model:checked="rememberUnlock">
-        长期记住密码（macOS 钥匙串）
+        长期记住密码（{{ credentialStore }}）
       </a-checkbox>
     </div>
   </a-modal>

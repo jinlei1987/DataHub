@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut } from "../api/client";
 import { ref, watch } from "vue";
 import { Dropdown as ADropdown, Modal as AModal } from "ant-design-vue";
 import {
@@ -105,7 +106,7 @@ function duplicate(name: string) {
         </template>
       </a-dropdown>
     </div>
-    <button title="新建查询 ⌘ T" @click="ws.create(ws.current.id)">
+    <button :title="shortcut('新建查询 ⌘ T')" @click="ws.create(ws.current.id)">
       <Plus />
     </button>
     <span class="spacer" />

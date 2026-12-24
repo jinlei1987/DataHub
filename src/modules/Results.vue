@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut } from "../api/client";
 import { computed, ref, watch } from "vue";
 import { Modal as AModal } from "ant-design-vue";
 import {
@@ -481,7 +482,9 @@ function copy() {
     <div v-else-if="!result && tablePage" class="empty">
       <button @click="ws.refresh()"><RefreshCw />加载表数据</button>
     </div>
-    <div v-else-if="!result" class="empty"><Terminal />按 ⌘ Enter 执行查询</div>
+    <div v-else-if="!result" class="empty">
+      <Terminal />{{ shortcut("按 ⌘ Enter 执行查询") }}
+    </div>
     <template v-else>
       <div
         class="grid"

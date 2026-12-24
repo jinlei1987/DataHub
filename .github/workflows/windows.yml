@@ -1,0 +1,44 @@
+name: Windows x64
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      DATAHUB_PUBLIC_BUILD: '1'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm install -g pnpm@11.2.2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm jdbc
+      - run: pnpm test
+      - run: rustup update stable --no-self-update
+      - run: pnpm tauri build --bundles nsis -- --locked
+      - name: Check installer and bundled drivers
+        run: |
+          $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
+          if ($files.Count -ne 1 -or $files[0].Length -lt 1MB) { throw "Unexpected NSIS output" }
+          $drivers = @(Get-ChildItem src-tauri/resources/drivers -Recurse -Filter *.jar)
+          if ($drivers.Count -ne 1 -or $drivers[0].Name -ne 'postgresql.jar') { throw "Unexpected JDBC driver" }
+          Get-FileHash $files[0].FullName -Algorithm SHA256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DataHub-Windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
+      - run: cargo test --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml driver_cycle -- --ignored

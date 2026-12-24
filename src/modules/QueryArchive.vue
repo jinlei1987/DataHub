@@ -67,7 +67,7 @@ async function archive(save: boolean) {
   <details>
     <summary>加密保存与恢复查询</summary>
     <p>
-      只保存查询文本和标题，使用本机钥匙串加密。恢复时不连接、不执行。表设计及数据草稿请另行处理。
+      只保存查询文本和标题，使用本机系统凭据加密。恢复时不连接、不执行。表设计及数据草稿请另行处理。
     </p>
     <a-checkbox v-model:checked="include">同时保存会话历史</a-checkbox>
     <div>

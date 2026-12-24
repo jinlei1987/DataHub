@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortcut, windows } from "./api/client";
 import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import {
   ArrowRightLeft,
@@ -68,16 +69,16 @@ const sql = computed(() => !["mongo", "redis"].includes(engine.value));
 const width = ref(Number(localStorage.getItem("sidebar-width")) || 248),
   ratio = ref(Number(localStorage.getItem("editor-height")) || 39);
 const shortcuts = [
-  ["新建连接", "⌘ N"],
-  ["新建查询", "⌘ T"],
-  ["运行查询或选中内容", "⌘ Enter"],
-  ["预览并保存表结构", "⌘ S"],
-  ["格式化 SQL", "⇧ ⌘ F"],
-  ["切换侧边栏", "⌘ B"],
-  ["执行历史", "⇧ ⌘ H"],
-  ["关闭当前标签", "⌘ W"],
-  ["关闭全部标签", "⇧ ⌘ W"],
-  ["重新打开关闭的标签", "⇧ ⌘ T"],
+  ["新建连接", shortcut("⌘ N")],
+  ["新建查询", shortcut("⌘ T")],
+  ["运行查询或选中内容", shortcut("⌘ Enter")],
+  ["预览并保存表结构", shortcut("⌘ S")],
+  ["格式化 SQL", shortcut("⇧ ⌘ F")],
+  ["切换侧边栏", shortcut("⌘ B")],
+  ["执行历史", shortcut("⇧ ⌘ H")],
+  ["关闭当前标签", shortcut("⌘ W")],
+  ["关闭全部标签", shortcut("⇧ ⌘ W")],
+  ["重新打开关闭的标签", shortcut("⇧ ⌘ T")],
 ];
 function drag(event: PointerEvent, orientation: string) {
   const target = event.currentTarget as HTMLElement,
@@ -198,12 +199,12 @@ onBeforeUnmount(() => {
   >
     <div
       class="shell"
-      :class="{ native: desktop }"
+      :class="{ native: desktop && !windows }"
       :style="{ '--side': width + 'px', '--split': ratio + '%' }"
     >
       <header class="top" data-tauri-drag-region>
         <button
-          title="切换侧边栏 ⌘ B"
+          :title="shortcut('切换侧边栏 ⌘ B')"
           :aria-expanded="sidebar"
           aria-controls="connection-sidebar"
           @click="sidebar = !sidebar"
@@ -254,7 +255,7 @@ onBeforeUnmount(() => {
                 @click="ws.run(editor?.selection())"
                 :disabled="!!ws.tab.running"
               >
-                <Play fill="currentColor" />运行<kbd>⌘ ↵</kbd>
+                <Play fill="currentColor" />运行<kbd>{{ shortcut("⌘ ↵") }}</kbd>
               </button>
               <button
                 title="停止查询"
@@ -273,21 +274,21 @@ onBeforeUnmount(() => {
               </button>
               <button
                 v-if="sql && desktop"
-                title="打开 SQL 文件 ⌘ O"
+                :title="shortcut('打开 SQL 文件 ⌘ O')"
                 @click="file(false)"
               >
                 打开
               </button>
               <button
                 v-if="sql && desktop"
-                title="保存 SQL 文件 ⌘ S"
+                :title="shortcut('保存 SQL 文件 ⌘ S')"
                 @click="file(true)"
               >
                 保存
               </button>
               <button
                 v-if="sql"
-                title="运行当前语句 ⇧ ⌘ ↵"
+                :title="shortcut('运行当前语句 ⇧ ⌘ ↵')"
                 @click="editor?.currentStatement()"
               >
                 当前语句</button
