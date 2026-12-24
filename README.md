@@ -5,6 +5,7 @@
 <p align="center">按项目管理数据库、SSH 主机与 Docker 的桌面运维工作台</p>
 <p align="center">
   <a href="#下载安装">下载预览版 v0.8.0-beta.1</a> ·
+  <a href="#界面预览">界面预览</a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="docs/plan.md">开发计划</a> ·
   <a href="https://github.com/jinlei1987/OpsHub/issues">反馈问题</a> ·
@@ -36,6 +37,28 @@
 
 Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签名。系统可能提示无法验证开发者或发布者，请核对下载来源和文件校验值。
 
+## 界面预览
+
+三张截图来自同一个演示项目，使用内置示例库和模拟服务。点击图片可查看完整大图。
+
+### 数据库
+
+左侧分开浏览表和视图，右侧对照 SQL 和查询结果。订单金额、状态和下单时间都能直接在表格里查看。
+
+![OpsHub 数据库全屏截图，展示零售示例的表与视图、订单 SQL 和查询结果](docs/screenshots/opshub-database.png)
+
+### 服务器
+
+在 SSH 终端查看应用日志，同时在下方观察 CPU、内存、磁盘和网络趋势，核对进程用量。
+
+![OpsHub 服务器全屏截图，展示 SSH 终端、主机监控曲线和进程列表](docs/screenshots/opshub-server.png)
+
+### Docker
+
+从 Compose 分组中选中容器，在详情页核对端口映射、挂载权限和网络。切换标签可查看资源用量和最近 200 行日志。
+
+![OpsHub Docker 全屏截图，展示 Compose 分组、容器状态、端口映射、挂载和网络](docs/screenshots/opshub-docker.png)
+
 ## 第一次打开
 
 1. 在「演示项目」里展开「本地环境 → 数据库 → 零售示例 → 表」，打开 `orders` 查看订单。
@@ -47,8 +70,6 @@ Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签�
 1. 在项目下添加 Docker 引擎，按 Compose 分组找到容器。点「容器详情」核对端口映射，在「最近 200 行日志」里搜索报错。
 2. 双击同一项目下的服务器，新开一个 SSH 标签。点「主机监控」看 CPU 和内存趋势，或用四分屏对照多台主机。终端命令会直接在远端执行。
 3. 需要模型协助时，先把报错里的账号、地址和密钥去掉，再到「AI 中心」手动发送。OpsHub 不会自动把日志或查询结果发给模型。
-
-![Docker 容器详情示例，使用模拟数据展示端口、挂载和网络](docs/screenshots/opshub-docker.png)
 
 [SSH 工作区](docs/guide.md#ssh-工作区) · [Docker 管理](docs/guide.md#docker-管理) · [AI 中心](docs/guide.md#ai-中心)
 
@@ -73,12 +94,7 @@ Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签�
 - **设计表**　在网格内编辑字段名、类型、长度、精度、可空性、默认值和注释。多处修改可一起预览 SQL。可能截断数据或无法安全重建的变更会被拦截。
 - **传输数据**　在 MySQL 和 PostgreSQL 之间按列映射，预检后逐表追加到已有目标表。单表最多 1 万行，目标须有主键。
 
-<details>
-<summary>查看深色主题下的表设计页</summary>
-
-![示例表设计，可直接调整字段属性](docs/screenshots/design-dark.png)
-
-</details>
+[查看深色主题下的表设计页](docs/screenshots/design-dark.png)
 
 | 快捷操作 | macOS | Windows |
 | --- | --- | --- |
