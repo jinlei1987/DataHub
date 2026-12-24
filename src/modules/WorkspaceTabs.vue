@@ -23,6 +23,30 @@ watch(
       ?.scrollIntoView({ block: "nearest", inline: "nearest" }),
   { flush: "post" },
 );
+const drag = ref(""),
+  value = ref(""),
+  term = ref("");
+function move(key: string) {
+  const i = ws.tabs.findIndex((t) => t.key === drag.value),
+    j = ws.tabs.findIndex((t) => t.key === key);
+  if (i >= 0 && j >= 0 && i !== j)
+    ws.tabs.splice(j, 0, ...ws.tabs.splice(i, 1));
+  drag.value = "";
+}
+watch(
+  () => ws.rename,
+  (key) => (value.value = ws.tabs.find((t) => t.key === key)?.name || ""),
+);
+function rename() {
+  const tab = ws.tabs.find((t) => t.key === ws.rename);
+  if (tab && value.value.trim()) {
+    tab.name = value.value.trim();
+    ws.rename = "";
+  }
+}
+function duplicate(name: string) {
+  return ws.tabs.filter((t) => t.name === name).length > 1;
+}
 </script>
 <template>
   <nav class="tabs" aria-label="工作区标签">
@@ -35,6 +59,11 @@ watch(
       >
         <button
           class="tab"
+          draggable="true"
+          @dragstart="drag = t.key"
+          @dragend="drag = ''"
+          @dragover.prevent
+          @drop.prevent="move(t.key)"
           :class="{ active: t.key === ws.active }"
           :aria-pressed="t.key === ws.active"
           :title="
@@ -55,7 +84,14 @@ watch(
             v-else-if="t.view === 'data'"
           /><Columns3 v-else-if="t.view === 'design'" /><FileCode2
             v-else
-          /><span>{{ t.name }}</span
+          /><span
+            >{{ t.pinned ? "◆ " : "" }}{{ t.name
+            }}{{
+              duplicate(t.name)
+                ? " · " +
+                  ws.connections.find((c) => c.id === t.id)?.profile.name
+                : ""
+            }}</span
           ><small v-if="t.view === 'design'" class="design-tag">设计</small>
           <i v-if="ws.dirtyTab(t)" class="edited" title="内容已修改" />
           <X
@@ -82,6 +118,43 @@ watch(
       </template>
     </a-dropdown>
   </nav>
+  <a-modal
+    :open="!!ws.rename"
+    title="重命名标签"
+    @ok="rename"
+    @cancel="ws.rename = ''"
+    ><input
+      class="tab-input"
+      v-model="value"
+      maxlength="80"
+      @keydown.enter="rename"
+  /></a-modal>
+  <a-modal v-model:open="ws.findTabs" title="查找标签" :footer="null"
+    ><input
+      type="search"
+      class="tab-input"
+      placeholder="标签或表名"
+      v-model="term"
+    />
+    <div
+      v-for="t in ws.tabs.filter((t) =>
+        (t.name + ' ' + (t.object || ''))
+          .toLowerCase()
+          .includes(term.toLowerCase()),
+      )"
+      :key="t.key"
+    >
+      <button
+        @click="
+          ws.activateTab(t.key);
+          ws.findTabs = false;
+        "
+      >
+        {{ t.name }} ·
+        {{ ws.connections.find((c) => c.id === t.id)?.profile.name }}
+      </button>
+    </div></a-modal
+  >
   <section v-if="!ws.tab" class="workspace-empty">
     <FileCode2 />
     <h3>暂无打开的查询</h3>

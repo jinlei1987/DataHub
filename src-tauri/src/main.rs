@@ -5,11 +5,13 @@ mod drivers;
 mod edit;
 mod model;
 mod recycle;
+mod redis_value;
 mod repository;
 mod service;
 mod tab_menu;
 mod transfer;
 mod vault;
+mod workspace;
 
 use model::{Profile, JDBC};
 use repository::Repository;
@@ -77,14 +79,25 @@ async fn save_connection(
     Ok(id)
 }
 #[tauri::command]
-async fn unlock(id: String, password: String, service: State<'_, Service>) -> Result<(), String> {
+async fn unlock(
+    id: String,
+    password: String,
+    remember: bool,
+    service: State<'_, Service>,
+) -> Result<(), String> {
     let _guard = service
         .bin
         .lock
         .try_lock()
         .map_err(|_| "连接正忙，请稍后再试")?;
-    let (profile, _) = service.db.get(&id)?;
+    let (profile, saved) = service.db.get(&id)?;
     service.run(&profile, &password, "test", "").await?;
+    let _credentials = service.credentials.lock().unwrap();
+    if remember || saved {
+        service
+            .db
+            .update(&id, &profile, remember.then_some(password.as_str()))?;
+    }
     service.sessions.lock().unwrap().insert(id, password);
     Ok(())
 }
@@ -125,7 +138,17 @@ async fn execute(
     service: State<'_, Service>,
 ) -> Result<Value, String> {
     if uuid::Uuid::parse_str(&request_id).is_err()
-        || !matches!(action.as_str(), "catalog" | "query" | "describe")
+        || !matches!(
+            action.as_str(),
+            "catalog"
+                | "query"
+                | "describe"
+                | "script"
+                | "browse"
+                | "metadata"
+                | "mongo_page"
+                | "mongo_indexes"
+        )
     {
         return Err("请求参数无效".into());
     }
@@ -203,6 +226,12 @@ fn audit(action: &str, target: uuid::Uuid, success: bool) {
     );
 }
 #[tauri::command]
+async fn transfer_verify(item: String, service: State<'_, Service>) -> Result<Value, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(60), service.reconcile(&item))
+        .await
+        .map_err(|_| "对账超时，请手动核实")?
+}
+#[tauri::command]
 async fn transfer_preview(
     request: transfer::Request,
     service: State<'_, Service>,
@@ -275,7 +304,14 @@ fn main() {
     tauri::Builder::default()
         .menu(tab_menu::build)
         .on_menu_event(tab_menu::handle)
-        .on_window_event(drivers::on_drop)
+        .on_window_event(|window, event| {
+            drivers::on_drop(window, event);
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !workspace::can_leave() {
+                    api.prevent_close()
+                }
+            }
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -339,12 +375,18 @@ fn main() {
             edit_preview,
             edit_apply,
             edit_discard,
+            transfer_verify,
             transfer_preview,
             transfer_apply,
             transfer_discard,
+            redis_value::redis_detail,
+            redis_value::redis_update,
             guarded_delete,
             recycle_items,
             resolve_copy,
+            workspace::workspace_dirty,
+            workspace::sql_file,
+            workspace::query_archive,
             export_csv,
             inventory,
             test_connection,
@@ -355,8 +397,15 @@ fn main() {
             execute,
             cancel
         ])
-        .run(tauri::generate_context!())
-        .expect("DataHub 启动失败");
+        .build(tauri::generate_context!())
+        .expect("DataHub 启动失败")
+        .run(|_, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !workspace::can_leave() {
+                    api.prevent_exit()
+                }
+            }
+        });
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+import { resultCell } from "./sql";
 import type { Definition } from "./schema";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 export const desktop = isTauri();
@@ -44,6 +45,9 @@ export interface Result {
   definitions?: Definition[];
   schemaVersion?: string;
   types?: string[];
+  columnTypes?: string[];
+  total?: number;
+  stable?: boolean;
   comments?: string[];
   originals?: string[];
   fields?: Field[];
@@ -96,13 +100,17 @@ export function titleOf(c: Connection) {
   return c.id === "demo" ? "SQLite" : engines[c.profile.kind][0];
 }
 export function exportCsv(r: Result) {
-  const cell = (s: string | null) =>
-    '"' +
-    (s ?? "").replace(/^[\s]*[=+@-]/, (m) => "'" + m).replaceAll('"', '""') +
-    '"';
   const content =
     "\uFEFF" +
-    [r.columns, ...r.rows].map((row) => row.map(cell).join(",")).join("\r\n");
+    [r.columns, ...r.rows]
+      .map((row, index) =>
+        row
+          .map((v, j) =>
+            resultCell(v, "csv", !!index && r.columnTypes?.[j] === "numeric"),
+          )
+          .join(","),
+      )
+      .join("\r\n");
   if (desktop) return api<boolean>("export_csv", { content });
   const url = URL.createObjectURL(new Blob([content], { type: "text/csv" }));
   const a = document.createElement("a");

@@ -29,15 +29,22 @@ self.onmessage = async ({ data }) => {
     try {
       const columns = stmt.getColumnNames();
       const rows = [];
+      const columnTypes: string[] = [];
       let more = false;
       while (stmt.step()) {
         if (rows.length === 500) {
           more = true;
           break;
         }
-        rows.push(stmt.get().map((v) => (v === null ? null : String(v))));
+        rows.push(
+          stmt.get().map((v, i) => {
+            if (v !== null)
+              columnTypes[i] = typeof v === "number" ? "numeric" : "text";
+            return v === null ? null : String(v);
+          }),
+        );
       }
-      self.postMessage({ columns, rows, more });
+      self.postMessage({ columns, rows, more, columnTypes });
     } finally {
       stmt.free();
     }

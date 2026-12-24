@@ -28,7 +28,17 @@ pub struct FieldEdit {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct CellChange {
+    column: String,
+    value: Option<String>,
+    keys: BTreeMap<String, String>,
+    version: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Change {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<CellChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<FieldEdit>,
     pub kind: String,
@@ -62,8 +72,19 @@ impl Service {
         }
         if !matches!(
             change.kind.as_str(),
-            "cell" | "rename" | "comment" | "add" | "schema"
+            "batch" | "cell" | "rename" | "comment" | "add" | "schema"
         ) || (change.kind == "schema") == change.edits.is_empty()
+            || (change.kind == "batch") == change.cells.is_empty()
+            || change.cells.len() > 100
+            || change.cells.iter().any(|c| {
+                c.column.is_empty()
+                    || c.column.len() > 192
+                    || c.keys.is_empty()
+                    || c.keys.len() > 32
+                    || c.keys.iter().any(|(k, v)| k.len() > 192 || v.len() > 4096)
+                    || c.version.len() != 64
+                    || c.value.as_ref().is_some_and(|v| v.len() > 65536)
+            })
             || change.edits.len() > 128
             || change.edits.iter().any(|e| {
                 e.original.len() > 256
@@ -91,6 +112,15 @@ impl Service {
         }
         let mut payload = json!(change);
         let check = jdbc_payload(self, &p, &password, "edit_preview", payload.clone()).await?;
+        if payload["kind"] == "batch" {
+            let n = payload["cells"].as_array().ok_or(STALE)?.len();
+            for key in ["old", "after", "versions"] {
+                if check[key].as_array().map(Vec::len) != Some(n) {
+                    return Err(STALE.into());
+                }
+            }
+            payload["versions"] = check["versions"].clone();
+        }
         if payload["kind"] == "schema" {
             if !check["definition"].is_array()
                 || !check["after"].is_array()

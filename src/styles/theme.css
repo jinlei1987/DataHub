@@ -300,6 +300,9 @@ svg.lucide {
   bottom: 0;
   box-shadow: 0 0 0 1px var(--wash);
 }
+.db-icon i.lost {
+  background: var(--red);
+}
 .node-tools {
   display: none;
   position: absolute;
@@ -728,4 +731,32 @@ main,
   to {
     transform: rotate(360deg);
   }
+}
+.tab-input,
+.history-tools > * {
+  background: var(--wash);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: var(--gap);
+  border-radius: var(--radius);
+}
+.history-tools {
+  display: flex;
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+}
+.history-tools input {
+  flex: 1;
+}
+.tab-input {
+  width: 100%;
+  margin-bottom: var(--gap);
+}
+.toolbar {
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+}
+.toolbar > * {
+  flex-shrink: 0;
 }

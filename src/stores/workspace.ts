@@ -1,3 +1,4 @@
+import { codeOnly } from "../api/sql";
 import { changed, type Definition } from "../api/schema";
 import { mask, displayResult } from "../api/privacy";
 import { computed, ref, reactive } from "vue";
@@ -26,14 +27,35 @@ interface Draft extends TabTarget {
   text: string;
   index: number;
 }
-interface Tab extends TabTarget {
+export interface Tab extends TabTarget {
   initial: string;
   key: string;
   id: string;
   name: string;
   text: string;
+  selection?: { row: number; col: number };
+  locate?: { keys: Record<string, string>; column: string };
+  loaded?: Pick<
+    Tab,
+    "page" | "size" | "fieldFilter" | "sorts" | "total" | "matchAny"
+  >;
   result?: Result;
+  group?: Result[];
+  groupIndex?: number;
+  mongo?: { projection: Record<string, number>; sort: Record<string, number> };
   executed?: string;
+  executedAt?: string;
+  executedDoc?: string;
+  outdated?: boolean;
+  total?: number;
+  count?: boolean;
+  page?: number;
+  size?: number;
+  sorts?: { j: number; desc: boolean }[];
+  pinned?: boolean;
+  fieldFilter?: { col: string; op: string; value: string }[];
+  matchAny?: boolean;
+
   error?: string;
   ms: number;
   running?: string;
@@ -51,15 +73,22 @@ interface Log {
 }
 interface Catalog {
   objects: string[];
+  truncated?: boolean;
+  views?: string[];
+  paging?: boolean;
   version: string;
 }
 export const useWorkspace = defineStore("workspace", () => {
+  const status = reactive<Record<string, string>>({});
   const saved = ref<Connection[]>([]);
   const connections = computed(() => [...saved.value, demo]);
   const drivers = ref<string[]>([]);
   const catalogs = reactive<Record<string, Catalog>>({
     demo: { objects: tables, version: "SQLite · 内存示例" },
   });
+  const pendingModal = ref(false),
+    rename = ref(""),
+    findTabs = ref(false);
   const loading = ref<string[]>([]);
   const danger = ref<{ connection: Connection; key?: string }>();
   function requestDelete(key?: string) {
@@ -80,15 +109,30 @@ export const useWorkspace = defineStore("workspace", () => {
       !!t.schemaDraft?.some((f, i) => changed(t.result?.definitions?.[i], f))
     );
   }
-  function invalidate(id: string) {
+  function invalidate(id: string, object?: string) {
     for (const t of tabs.value.filter((t) => t.id === id)) {
       // 保留未保存的结构草稿，提交时由后端核对版本，不用外部刷新覆盖用户输入。
       if (t.view === "design" && dirtyTab(t)) continue;
+      if (
+        catalogs[id] &&
+        t.result &&
+        (t.view === "query" || (object && t.object !== object))
+      ) {
+        t.outdated = true;
+        continue;
+      }
       t.schemaDraft = undefined;
       // 只在用户再次选中已打开的表页时读取失效内容。更换目标后不自动读新库。
       t.stale = !!catalogs[id] && t.view !== "query" && !!t.result;
       if (!catalogs[id]) {
+        t.loaded = t.selection = t.locate = t.group = undefined;
+        t.mongo = undefined;
         t.filter = undefined;
+        t.executed = undefined;
+        t.executedDoc = undefined;
+        t.fieldFilter = [];
+        t.sorts = [];
+        t.page = 1;
         t.selectedField = undefined;
       }
       t.result = undefined;
@@ -128,6 +172,9 @@ export const useWorkspace = defineStore("workspace", () => {
   const canDesign = computed(
     () =>
       !!tab.value?.result?.design &&
+      !tab.value.outdated &&
+      !tab.value.error &&
+      !tab.value.running &&
       (tab.value.view === "design"
         ? tab.value.result.object === tab.value.object
         : tab.value.executed === tab.value.text.trim()),
@@ -189,13 +236,61 @@ export const useWorkspace = defineStore("workspace", () => {
     if (tab.value?.stale) void refresh();
   }
   function refresh() {
-    if (tab.value) return load(tab.value);
+    if (tab.value?.group) {
+      message.info("请重新打开「脚本」核对语句和参数");
+      return;
+    }
+    if (tab.value)
+      return load(
+        tab.value,
+        tab.value.view === "query" ? tab.value.executed : undefined,
+        true,
+      );
   }
-  async function load(t: Tab, selection?: string) {
+  function mongo(t: Tab) {
+    return (
+      connections.value.find((c) => c.id === t.id)?.profile.kind === "mongo"
+    );
+  }
+  function paging(t: Tab) {
+    return mongo(t) || (t.view === "data" && !!catalogs[t.id]?.paging);
+  }
+  function browseArgs(t: Tab, page = t.page || 1, size = t.size || 50) {
+    return JSON.stringify({
+      object: t.object,
+      page,
+      size,
+      sorts: t.sorts || [],
+      filters: t.fieldFilter || [],
+      any: t.matchAny || false,
+      count: t.count || false,
+    });
+  }
+  function pickGroup(index: number) {
+    const t = tab.value;
+    if (!t?.group?.[index] || t.running) return;
+    t.groupIndex = index;
+    t.result = t.group[index];
+    t.page = 1;
+    t.sorts = [];
+    t.filter = "";
+  }
+  function runGroup(sql: string[], args: unknown[]) {
+    const t = tab.value;
+    if (t?.view === "query" && t.id !== "demo")
+      return load(t, sql.join(";\n"), false, { sql, args });
+  }
+  async function load(
+    t: Tab,
+    selection?: string,
+    refreshing = false,
+    script?: { sql: string[]; args: unknown[] },
+  ) {
     if (prompt.value) return;
     const structure = t.view === "design";
     if (structure && dirtyTab(t)) return;
     t.schemaDraft = undefined;
+    const documentText = t.text;
     const text = structure ? t.object : (selection || t.text).trim();
     if (!text || t.running) return;
     // Redis 查询只传 SCAN 模式。删除必须通过独立 IPC 并重新认证。
@@ -204,10 +299,14 @@ export const useWorkspace = defineStore("workspace", () => {
       requestDelete(del[1]);
       return;
     }
+    const kind = typeOf(current.value);
+    const inspected =
+      kind === "mongo" ? "" : kind === "redis" ? text : codeOnly(text);
     if (
       !structure &&
+      !paging(t) &&
       (/\b(del|drop|delete|truncate|flushdb|flushall|unlink|update|alter|insert|replace|merge|destroy|rename|remove|deleteOne|deleteMany|dropDatabase|dropCollection|updateOne|updateMany|findOneAndDelete|replaceOne|grant|revoke|shutdown|eval|evalsha)\b/i.test(
-        text,
+        inspected,
       ) ||
         (typeOf(current.value) === "redis" &&
           /^(set|setex|mset|expire|persist|hdel|hset|incr|lpop|rpop|srem|zrem|restore|move|swapdb)\s/i.test(
@@ -224,24 +323,89 @@ export const useWorkspace = defineStore("workspace", () => {
     t.stale = false;
     t.running = requestId;
     t.error = "";
-    t.result = undefined;
     pane.value = "result";
     try {
-      const output =
-        t.id === "demo"
+      const grouped = script
+        ? (
+            await api<{ results: Result[] }>("execute", {
+              id: t.id,
+              action: "script",
+              requestId,
+              text: JSON.stringify(script),
+            })
+          ).results.map(displayResult)
+        : undefined;
+      const output = grouped
+        ? grouped[0]
+        : t.id === "demo"
           ? await runDemo(text, ctrl.signal)
           : await api<Result>("execute", {
               requestId,
               id: t.id,
-              action: structure ? "describe" : "query",
-              text,
+              action: structure
+                ? "describe"
+                : mongo(t)
+                  ? "mongo_page"
+                  : paging(t)
+                    ? "browse"
+                    : "query",
+              text: mongo(t)
+                ? JSON.stringify({
+                    text,
+                    ...t.mongo,
+                    size: t.size || 50,
+                    skip: refreshing ? ((t.page || 1) - 1) * (t.size || 50) : 0,
+                  })
+                : paging(t)
+                  ? browseArgs(t)
+                  : text,
             });
       if (structure && (output.object !== t.object || !output.fields?.length))
         throw Error("未能读取当前表的结构");
+      if (!refreshing) {
+        t.page = 1;
+        t.sorts = [];
+        t.filter = "";
+        t.total = undefined;
+      }
+      if (paging(t)) {
+        if (output.total !== undefined) t.total = output.total;
+        if (!output.more && (output.rows.length || (t.page || 1) === 1))
+          t.total = ((t.page || 1) - 1) * (t.size || 50) + output.rows.length;
+        if (
+          output.more &&
+          t.total !== undefined &&
+          t.total <= (t.page || 1) * (t.size || 50)
+        )
+          t.total = undefined;
+        t.count = false;
+        t.loaded = {
+          page: t.page,
+          size: t.size,
+          fieldFilter: t.fieldFilter,
+          sorts: t.sorts,
+          total: t.total,
+          matchAny: t.matchAny,
+        };
+      }
+
+      if (!refreshing || !t.executedDoc) t.executedDoc = documentText;
+      t.outdated = false;
+      t.executedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
       t.executed = structure ? undefined : text;
-      t.result = displayResult(output);
+      t.selection = undefined;
+      t.group = grouped;
+      t.groupIndex = 0;
+      t.result = grouped ? output : displayResult(output);
     } catch (e) {
+      if (t.result) {
+        t.outdated = true;
+        if (t.loaded) Object.assign(t, t.loaded);
+      }
+      t.count = false;
       t.error = String(e);
+      if (/连接中断|请求超时|访问权限|认证失败/.test(t.error))
+        status[t.id] = "连接待核实";
       if (tabs.value.includes(t) && t.error === "需要重新认证")
         login.value = connections.value.find((c) => c.id === t.id);
     } finally {
@@ -343,7 +507,9 @@ export const useWorkspace = defineStore("workspace", () => {
     tabs.value = remaining;
   }
   function close(key = active.value, scope: CloseScope = "current") {
-    const group = targets(key, scope);
+    const group = targets(key, scope).filter(
+      (t) => scope === "current" || !t.pinned,
+    );
     if (group.length) review(group, () => discard(group));
   }
   function reopen() {
@@ -370,8 +536,10 @@ export const useWorkspace = defineStore("workspace", () => {
         action: "catalog",
         text: "",
       });
+      status[c.id] = "上次连接成功 · " + new Date().toLocaleTimeString();
       if (open) create(c.id);
     } catch (e) {
+      status[c.id] = String(e) === "需要重新认证" ? "需认证" : "连接失败";
       if (String(e) === "需要重新认证") login.value = c;
       else message.error(String(e));
     } finally {
@@ -379,6 +547,7 @@ export const useWorkspace = defineStore("workspace", () => {
     }
   }
   function resetConnection(id: string, changed: boolean) {
+    delete status[id];
     delete catalogs[id];
     if (changed) {
       history.value = history.value.filter((h) => h.id !== id);
@@ -456,6 +625,14 @@ export const useWorkspace = defineStore("workspace", () => {
   }
   create("demo", examples[0].name, examples[0].sql);
   return {
+    status,
+    pickGroup,
+    runGroup,
+    rename,
+    findTabs,
+    pendingModal,
+    paging,
+    browseArgs,
     dirtyTab,
     canDesign,
     showComments,

@@ -51,6 +51,31 @@ import { copyText } from "../api/clipboard";
 defineProps<{ visible: boolean }>();
 const ws = useWorkspace();
 const menu = ref<InstanceType<typeof ContextMenu>>();
+const emit = defineEmits<{ transfer: [id: string, object: string] }>();
+const details = ref<InstanceType<typeof ObjectDetails>>();
+import ObjectDetails from "./ObjectDetails.vue";
+const prefs = ref<
+  Record<
+    string,
+    { favorite?: boolean; folder?: string; color?: string; last?: number }
+  >
+>(JSON.parse(localStorage.getItem("connection-layout") || "{}"));
+const config = ref<Connection>(),
+  folder = ref(""),
+  color = ref("");
+function savePref(id: string, patch: Record<string, unknown>) {
+  prefs.value[id] = { ...prefs.value[id], ...patch };
+  localStorage.setItem("connection-layout", JSON.stringify(prefs.value));
+}
+function relational(c: Connection) {
+  return ["mysql", "postgres"].includes(typeOf(c));
+}
+function view(c: Connection, o: string) {
+  return (
+    !!ws.catalogs[c.id]?.views?.includes(o) ||
+    (c.id === "demo" && ["order_items", "shipments"].includes(o))
+  );
+}
 function connectionMenu(e: MouseEvent, c: Connection) {
   const demo = c.id === "demo",
     busy = ws.busy(c.id),
@@ -65,6 +90,23 @@ function connectionMenu(e: MouseEvent, c: Connection) {
       label: "刷新",
       disabled: busy,
       run: () => (demo ? message.success("本地对象已刷新") : ws.connect(c)),
+    },
+    {
+      label: prefs.value[c.id]?.favorite ? "取消收藏" : "收藏连接",
+      run: () => savePref(c.id, { favorite: !prefs.value[c.id]?.favorite }),
+    },
+    {
+      label: "分组与颜色",
+      run: () => {
+        folder.value = prefs.value[c.id]?.folder || "";
+        color.value = prefs.value[c.id]?.color || "";
+        config.value = c;
+      },
+    },
+    {
+      label: "新建表 · SQL 预览",
+      disabled: !connected || !relational(c),
+      run: () => details.value?.show(c, ""),
     },
     {
       label: "编辑连接",
@@ -85,9 +127,42 @@ function objectMenu(e: MouseEvent, c: Connection, o: string) {
     { label: "打开", run: () => ws.preview(c, o) },
     {
       label: "设计表",
-      disabled: !["mysql", "postgres"].includes(typeOf(c)),
+      disabled: !relational(c) || view(c, o),
       run: () => ws.preview(c, o, true),
     },
+    ...(relational(c)
+      ? [
+          { label: "字段、索引与依赖", run: () => details.value?.show(c, o) },
+          {
+            label: "查看建表 DDL",
+            run: () => details.value?.show(c, o, "DDL"),
+          },
+          {
+            label: "生成 SELECT",
+            run: () => details.value?.show(c, o, "生成 SELECT"),
+          },
+          {
+            label: "复制限定名",
+            run: () => {
+              const q =
+                c.profile.kind === "mysql" ? String.fromCharCode(96) : '"';
+              return copyText(
+                (c.profile.kind === "mysql"
+                  ? [c.profile.database, o]
+                  : o.split(".")
+                )
+                  .map((n) => q + mask(n).replaceAll(q, q + q) + q)
+                  .join("."),
+              );
+            },
+          },
+          {
+            label: "数据传输",
+            disabled: view(c, o),
+            run: () => emit("transfer", c.id, o),
+          },
+        ]
+      : []),
     {
       label:
         typeOf(c) === "mongo"
@@ -103,7 +178,8 @@ const search = ref(""),
   open = ref(false),
   pending = ref(false),
   pass = ref(""),
-  remember = ref(false),
+  remember = ref(true),
+  rememberUnlock = ref(true),
   hint = ref(""),
   good = ref(false);
 const collapsed = ref<string[]>([]),
@@ -114,11 +190,23 @@ const groups = computed(() =>
     .map(([id, label]) => ({
       id,
       label,
-      items: ws.connections.filter(
-        (c) =>
-          c.profile.env === id &&
-          (matches(c.profile.name) || objects(c).length),
-      ),
+      items: ws.connections
+        .filter(
+          (c) =>
+            c.profile.env === id &&
+            (matches(c.profile.name) ||
+              matches(prefs.value[c.id]?.folder || "") ||
+              objects(c).length),
+        )
+        .sort(
+          (a, b) =>
+            Number(!!prefs.value[b.id]?.favorite) -
+              Number(!!prefs.value[a.id]?.favorite) ||
+            (prefs.value[a.id]?.folder || "").localeCompare(
+              prefs.value[b.id]?.folder || "",
+            ) ||
+            (prefs.value[b.id]?.last || 0) - (prefs.value[a.id]?.last || 0),
+        ),
     }))
     .filter((g) => g.items.length),
 );
@@ -179,6 +267,8 @@ watch(pass, () => {
 
 const matches = (value: string) =>
   value.toLowerCase().includes(search.value.toLowerCase().trim());
+const limits = ref<Record<string, number>>({});
+watch(search, () => (limits.value = {}));
 const objects = (c: Connection) =>
   (ws.catalogs[c.id]?.objects ?? []).filter(
     (name) => matches(c.profile.name) || matches(name),
@@ -219,7 +309,7 @@ function newConnection(copy?: Connection) {
     ? { ...copy.profile, name: copy.profile.name + " 副本" }
     : emptyProfile("mysql");
   pass.value = "";
-  remember.value = false;
+  remember.value = true;
   hint.value = "";
   open.value = true;
 }
@@ -280,10 +370,15 @@ function remove(c: Connection) {
 }
 async function unlock() {
   const c = ws.login;
-  if (!c) return;
+  if (!c || pending.value) return;
   pending.value = true;
   try {
-    await api("unlock", { id: c.id, password: pass.value });
+    await api("unlock", {
+      id: c.id,
+      password: pass.value,
+      remember: rememberUnlock.value,
+    });
+    await ws.inventory();
     ws.login = undefined;
     await ws.connect(c, true);
   } catch (e) {
@@ -293,6 +388,7 @@ async function unlock() {
   }
 }
 function activate(c: Connection) {
+  savePref(c.id, { last: Date.now() });
   if (!ws.catalogs[c.id]) {
     void ws.connect(c, true);
     return;
@@ -301,7 +397,10 @@ function activate(c: Connection) {
 }
 watch(
   () => ws.login,
-  () => (pass.value = ""),
+  () => {
+    pass.value = "";
+    rememberUnlock.value = true;
+  },
 );
 watch(open, (v) => {
   if (!v) pass.value = "";
@@ -330,7 +429,30 @@ defineExpose({ newConnection });
         type="search"
       />
     </div>
-    <ContextMenu ref="menu" />
+    <ContextMenu ref="menu" /><ObjectDetails ref="details" />
+    <a-modal
+      :open="!!config"
+      title="连接分组与颜色"
+      @cancel="config = undefined"
+      @ok="
+        savePref(config!.id, { folder, color });
+        config = undefined;
+      "
+    >
+      <a-input
+        v-model:value="folder"
+        placeholder="输入分组名"
+        :maxlength="24" /><a-select
+        style="width: 100%"
+        v-model:value="color"
+        :options="[
+          { label: '默认', value: '' },
+          { label: '蓝色', value: 'accent' },
+          { label: '绿色', value: 'green' },
+          { label: '橙色', value: 'amber' },
+          { label: '红色', value: 'red' },
+        ]"
+    /></a-modal>
     <div class="tree">
       <div v-for="g in groups" :key="g.id">
         <button class="group" @click="toggle(g.id)">
@@ -357,9 +479,28 @@ defineExpose({ newConnection });
                 "
               />
               <span class="db-icon"
-                ><Database /><i v-if="ws.catalogs[c.id]"
+                ><Database :title="ws.status[c.id] || '尚未连接'" /><i
+                  v-if="ws.catalogs[c.id]"
+                  :title="ws.status[c.id]"
+                  :class="{
+                    lost:
+                      ws.status[c.id] && !ws.status[c.id].startsWith('上次'),
+                  }"
               /></span>
-              <b>{{ c.profile.name }}</b><small>{{ titleOf(c) }}</small>
+              <b
+                :style="{
+                  color: prefs[c.id]?.color
+                    ? 'var(--' + prefs[c.id]?.color + ')'
+                    : undefined,
+                }"
+                >{{ prefs[c.id]?.favorite ? "★ " : ""
+                }}{{ prefs[c.id]?.folder ? prefs[c.id]?.folder + " / " : ""
+                }}{{ c.profile.name }}</b
+              ><small :title="ws.status[c.id] || '尚未连接'">{{
+                ws.status[c.id] && !ws.status[c.id].startsWith("上次")
+                  ? ws.status[c.id]
+                  : titleOf(c)
+              }}</small>
             </button>
             <Loader2 class="spin" v-if="ws.busy(c.id)" />
             <div v-if="c.id !== 'demo'" class="node-tools">
@@ -392,7 +533,7 @@ defineExpose({ newConnection });
             </button>
             <div v-if="expanded(c.id + '-tables')" class="objects">
               <button
-                v-for="o in objects(c)"
+                v-for="o in objects(c).slice(0, limits[c.id] || 200)"
                 :key="o"
                 :title="'预览 ' + mask(o)"
                 :class="{
@@ -412,13 +553,21 @@ defineExpose({ newConnection });
                       ? KeyRound
                       : typeOf(c) === 'mongo'
                         ? FileJson2
-                        : c.id === 'demo' &&
-                            ['order_items', 'shipments'].includes(o)
+                        : view(c, o)
                           ? Eye
                           : Table2
                   "
                 /><span>{{ mask(o) }}</span>
               </button>
+              <button
+                v-if="objects(c).length > (limits[c.id] || 200)"
+                @click="limits[c.id] = (limits[c.id] || 200) + 200"
+              >
+                加载更多对象…
+              </button>
+              <p v-if="ws.catalogs[c.id].truncated">
+                目录达上限，已列前 2 万项
+              </p>
               <p v-if="!objects(c).length">暂无可见对象</p>
             </div>
           </div>
@@ -540,7 +689,7 @@ defineExpose({ newConnection });
     </fieldset>
     <div class="security">
       <a-checkbox :disabled="pending" v-model:checked="remember"
-        >保存到 macOS 钥匙串</a-checkbox
+        >长期记住密码（macOS 钥匙串）</a-checkbox
       ><a-checkbox
         v-if="['mysql', 'postgres', 'mongo', 'redis'].includes(form.kind)"
         :disabled="pending"
@@ -593,5 +742,8 @@ defineExpose({ newConnection });
       placeholder="连接密码"
       @press-enter="unlock"
       :visibility-toggle="false"
-  /></a-modal>
+    /><a-checkbox :disabled="pending" v-model:checked="rememberUnlock"
+      >长期记住密码（macOS 钥匙串）</a-checkbox
+    ></a-modal
+  >
 </template>

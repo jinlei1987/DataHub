@@ -25,7 +25,21 @@ impl Service {
         p.validate()?;
         if text.len() > 65536
             || password.len() > 4096
-            || !matches!(action, "test" | "catalog" | "query" | "describe")
+            || !matches!(
+                action,
+                "test"
+                    | "catalog"
+                    | "query"
+                    | "describe"
+                    | "script"
+                    | "browse"
+                    | "metadata"
+                    | "mongo_page"
+                    | "mongo_indexes"
+            )
+            || (matches!(action, "mongo_page" | "mongo_indexes") && p.kind != "mongo")
+            || (matches!(action, "browse" | "metadata" | "script")
+                && !matches!(p.kind.as_str(), "postgres" | "mysql"))
             || (action == "describe"
                 && (!matches!(p.kind.as_str(), "mysql" | "postgres")
                     || text.is_empty()
@@ -84,7 +98,12 @@ impl Service {
             return Ok(pass);
         }
         if remember {
-            return self.db.secret(id);
+            let pass = self.db.secret(id)?;
+            self.sessions
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), pass.clone());
+            return Ok(pass);
         }
         Err("需要重新认证".into())
     }

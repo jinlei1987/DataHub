@@ -1,5 +1,7 @@
 # DataHub 0.6.0 与 Navicat Premium 17 for Mac
 
+本页保留 0.6.0 的基线，当前进度见 [0.7.0 逐项记录](0.7.0.md)。
+
 按个人日常操作检查。范围以 [Navicat 17 Mac 中文手册](https://www.navicat.com.cn/manual/pdf_manual/cn/navicat_17/mac_manual/navicat_mac_cs.pdf) 的工作流程为准，产品版本和数据库差异参见[官方功能矩阵](https://www.navicat.com/en/products/navicat-premium-feature-matrix)。以下结论来自 DataHub 源码、测试和已有联调记录。没有在 Navicat 上逐项实操。建议验收项尚未实现，不代表已经开放写入权限。
 
 ## 先解决容易得出错误结论的问题

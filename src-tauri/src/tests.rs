@@ -205,6 +205,53 @@ async fn redis_recycle_cycle() {
         .insert(id.clone(), pass.clone());
     let mut conn = adapters::redis_connection(&p, &pass).await.unwrap();
     let key = format!("datahub:test:{}", uuid::Uuid::new_v4());
+    let list = format!("datahub:list:{}", uuid::Uuid::new_v4());
+    redis::cmd("EVAL").arg("if redis.call('EXISTS',KEYS[1])==1 then return 0 end for i=1,31 do redis.call('RPUSH',KEYS[1],tostring(i)) end return redis.call('EXPIRE',KEYS[1],120)").arg(1).arg(&list).query_async::<i32>(&mut conn).await.unwrap();
+    let page = crate::redis_value::content(&mut conn, &list, 0, "list")
+        .await
+        .unwrap();
+    assert_eq!(page["next"], "30");
+    let last = crate::redis_value::content(&mut conn, &list, 30, "list")
+        .await
+        .unwrap();
+    assert_eq!(last["rows"], json!(["31"]));
+    let skey = format!("datahub:value:{}", uuid::Uuid::new_v4());
+    redis::cmd("SET")
+        .arg(&skey)
+        .arg("old")
+        .arg("EX")
+        .arg(120)
+        .arg("NX")
+        .query_async::<String>(&mut conn)
+        .await
+        .unwrap();
+    let expires = redis::cmd("PEXPIRETIME")
+        .arg(&skey)
+        .query_async::<i64>(&mut conn)
+        .await
+        .unwrap();
+    let edit = || crate::redis_value::Change {
+        name: skey.clone(),
+        before: "old".into(),
+        after: "new".into(),
+        expires,
+        seconds: 60,
+    };
+    assert!(svc.change_string(&id, edit(), "wrong").await.is_err());
+    svc.change_string(&id, edit(), &pass).await.unwrap();
+    let item = svc.list_copies().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    svc.recover(&item, true).await.unwrap();
+    assert_eq!(
+        redis::cmd("GET")
+            .arg(&skey)
+            .query_async::<String>(&mut conn)
+            .await
+            .unwrap(),
+        "old"
+    );
     let value = vec![0u8, 1, 255, 200];
     redis::cmd("SET")
         .arg(&key)
@@ -354,6 +401,8 @@ async fn redis_recycle_cycle() {
 #[ignore = "仅对 dev-transfer-mysql 和 dev-transfer-pg 的随机测试表执行"]
 async fn transfer_cycle() {
     let svc = service();
+    svc.db.init_bin().unwrap();
+    svc.bin.vault.init_key(&[73; 32]).unwrap();
     svc.db.init().unwrap();
     let run = env::var("DATAHUB_RUN_ID").unwrap();
     assert!(run.chars().all(|c| c.is_ascii_alphanumeric()) && run.len() == 11);
@@ -379,6 +428,7 @@ async fn transfer_cycle() {
     ] {
         let request = |name: &str| transfer::Request {
             source: src.0.clone(),
+            mapping: Default::default(),
             destination: dst.0.clone(),
             source_table: format!("{from}{run}"),
             destination_table: format!("{prefix}{name}{run}"),
@@ -390,6 +440,7 @@ async fn transfer_cycle() {
         assert!(svc.apply(token, "wrong").await.is_err());
         assert_eq!(svc.apply(token, &dst.1).await.unwrap()["written"], 601);
         assert!(svc.apply(token, &dst.1).await.is_err());
+        assert_eq!(svc.reconcile(token).await.unwrap()["matched"], 601);
         let read = async |sql: String| svc.run(&dst.2, &dst.1, "query", &sql).await.unwrap();
         let check = read(format!(
             "SELECT COUNT(*), COUNT(label), MAX(price) FROM dh_dst_{run}"
@@ -489,6 +540,7 @@ async fn editor_cycle() {
             .position(|r| r[0] == "1")
             .unwrap();
         let change = |kind: &str, column: &str, value: &str| edit::Change {
+            cells: vec![],
             edits: vec![],
             kind: kind.into(),
             table: before["object"].as_str().unwrap().into(),
@@ -795,6 +847,57 @@ async fn schema_cycle() {
         );
         let describe = async || svc.run(&p, &pass, "describe", &table).await.unwrap();
         let old = describe().await;
+        let rowset = async || {
+            svc.run(
+                &p,
+                &pass,
+                "browse",
+                &json!({"object":table,"size":50,"page":1}).to_string(),
+            )
+            .await
+            .unwrap()
+        };
+        let initial = rowset().await;
+        let cell = |i: usize, col: &str, v: &str| json!({"column":col,"keys":{"tenant":initial["rows"][i][0],"id":initial["rows"][i][1]},"value":v,"version":initial["versions"][i]});
+        let make_batch = |cells: Value| -> edit::Change {
+            serde_json::from_value(
+                json!({"kind":"batch","table":table,"column":"多行","cells":cells}),
+            )
+            .unwrap()
+        };
+        let first = cell(0, "label", "修改后");
+        let next = cell(0, "price", "2.68");
+        let second = cell(1, "label", "另一行");
+        let bad = cell(1, "price", "bad");
+        let plan = svc
+            .edit_preview(&id, make_batch(json!([first, bad])))
+            .await
+            .unwrap();
+        assert!(svc
+            .edit_apply(plan["token"].as_str().unwrap(), &pass)
+            .await
+            .is_err());
+        assert_eq!(rowset().await["rows"], initial["rows"]);
+        let plan = svc
+            .edit_preview(&id, make_batch(json!([first, next, second])))
+            .await
+            .unwrap();
+        svc.edit_apply(plan["token"].as_str().unwrap(), &pass)
+            .await
+            .unwrap();
+        let changed = rowset().await;
+        assert_eq!(changed["rows"][0][2], "修改后");
+        assert_eq!(changed["rows"][0][3], "2.68");
+        assert_eq!(changed["rows"][1][2], "另一行");
+        let copies = svc.list_copies().unwrap();
+        let batch = copies
+            .iter()
+            .find(|c| c["kind"] == "batch" && c["pending"] == false)
+            .unwrap();
+        svc.recover(batch["id"].as_str().unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(rowset().await["rows"], initial["rows"]);
         let name = json!({"original":"label","name":"item_name","type":"VARCHAR","length":150,"scale":null,"nullable":true,"defaultMode":"constant","defaultValue":"","comment":"商品's \\备注"});
         let price = json!({"original":"price","name":"price","type":"DECIMAL","length":14,"scale":3,"nullable":false,"defaultMode":"constant","defaultValue":"12.30","comment":"价格"});
         let count = json!({"original":"","name":"count_col","type":"INTEGER","nullable":true,"defaultMode":"null","defaultValue":"","comment":"数量"});

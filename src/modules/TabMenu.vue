@@ -24,6 +24,23 @@ const actions = [
 ] as const;
 function invoke(cmd: string) {
   const key = props.anchor;
+  const t = ws.tabs.find((t) => t.key === key);
+  if (cmd === "search") {
+    ws.findTabs = true;
+    return;
+  }
+  if (t && cmd === "pin") {
+    t.pinned = !t.pinned;
+    return;
+  }
+  if (t && cmd === "rename") {
+    ws.rename = t.key;
+    return;
+  }
+  if (t && cmd === "duplicate") {
+    ws.create(t.id, t.name + " 副本", t.text);
+    return;
+  }
   if (cmd === "restore") ws.reopen();
   else ws.close(key, cmd as CloseScope);
 }
@@ -40,6 +57,16 @@ function invoke(cmd: string) {
       </div></a-menu-item
     >
     <a-menu-divider />
+    <a-menu-item key="pin">{{
+      ws.tabs.find((t) => t.key === anchor)?.pinned ? "取消固定" : "固定标签"
+    }}</a-menu-item>
+    <a-menu-item key="rename">重命名标签</a-menu-item>
+    <a-menu-item
+      key="duplicate"
+      v-if="ws.tabs.find((t) => t.key === anchor)?.view === 'query'"
+      >复制查询标签</a-menu-item
+    >
+    <a-menu-item key="search">查找标签</a-menu-item>
     <a-menu-item key="restore" :disabled="!ws.closed.length"
       ><div class="tab-command">
         <Undo2 />重新打开关闭的标签<kbd>⇧ ⌘ T</kbd>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount } from "vue";
+import { ref, nextTick, computed, onBeforeUnmount } from "vue";
 import {
   Modal as AModal,
   InputPassword as AInputPassword,
   message,
 } from "ant-design-vue";
 import { ArrowRight } from "lucide-vue-next";
-import { api, names } from "../api/client";
+import { api, names, type Result } from "../api/client";
 import { mask } from "../api/privacy";
 import { differences } from "../api/schema";
 import { useWorkspace } from "../stores/workspace";
@@ -15,6 +15,46 @@ const busy = ref(false),
   open = ref(false),
   problem = ref(""),
   password = ref("");
+const latest = ref("");
+async function compare() {
+  const tab = ws.tab;
+  if (!tab || busy.value) return;
+  busy.value = true;
+  try {
+    const server = await api<Result>("execute", {
+      action: "describe",
+      text: tab.object,
+      id: tab.id,
+      requestId: crypto.randomUUID(),
+    });
+    const changes = differences(
+      tab.result?.definitions ?? [],
+      server.definitions ?? [],
+    );
+    latest.value =
+      "字段数量 " +
+      (tab.result?.definitions?.length ?? 0) +
+      " → " +
+      (server.definitions?.length ?? 0) +
+      "\n" +
+      mask(
+        changes
+          .map(
+            (c) =>
+              c.edit.name +
+              " · " +
+              c.changes
+                .map(([label, a, b]) => label + " " + a + " → " + b)
+                .join("，"),
+          )
+          .join("\n") || "未发现可比较的字段变动，请核对字段数量与顺序",
+      );
+  } catch (e) {
+    message.error(String(e));
+  } finally {
+    busy.value = false;
+  }
+}
 const plan = ref<{ token: string; sql: string }>();
 const changes = computed(() =>
   differences(ws.tab?.result?.definitions ?? [], ws.tab?.schemaDraft ?? []),
@@ -51,6 +91,7 @@ async function save() {
     message.warning("请填写字段名");
     return;
   }
+  latest.value = "";
   busy.value = true;
   open.value = true;
   problem.value = "";
@@ -88,10 +129,18 @@ async function commit() {
     plan.value = undefined;
     open.value = false;
     tab.schemaDraft = undefined;
-    tab.filter = "";
-    ws.invalidate(tab.id);
+    ws.invalidate(tab.id, tab.object);
     message.success("已保存表结构，原定义保留 7 天");
-    if (ws.tab === tab) await ws.refresh();
+    if (ws.tab === tab) {
+      await ws.refresh();
+      await nextTick();
+      const selected = tab.selectedField ?? "0";
+      const row = document.querySelector<HTMLElement>(
+        '.designer [data-row="' + selected + '"]',
+      );
+      if (row) row.scrollIntoView({ block: "nearest" });
+      else if (tab.filter) message.info("已保留筛选，改动的字段可能不再匹配");
+    }
   } catch (e) {
     problem.value = String(e);
     release();
@@ -166,7 +215,13 @@ defineExpose({ save });
           @pressEnter="commit"
         />
       </template>
-      <div v-if="problem" class="failure" role="alert">{{ problem }}</div>
+      <div v-if="problem" class="failure" role="alert">
+        {{ problem }}
+        <button :disabled="busy" @click="compare">核对服务器定义</button>
+        <pre v-if="latest">
+原定义 → 服务器当前值
+{{ latest }}</pre>
+      </div>
     </div>
   </a-modal>
 </template>

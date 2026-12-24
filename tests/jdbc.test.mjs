@@ -70,6 +70,10 @@ test("JDBC 在联网前拒绝危险命令", () => {
     "SELECT * INTO tmp FROM t",
     "SELECT custom_proc()",
     "SELECT nextval(1)",
+    "WITH items AS (DELETE FROM demo RETURNING *) SELECT * FROM items",
+    "EXPLAIN ANALYZE SELECT 1",
+    "SELECT 'delete'; DROP TABLE demo",
+    "SELECT $$update$$",
   ]) {
     const { stdout } = spawnSync(
       "runtime/bin/java",
@@ -90,6 +94,9 @@ test("JDBC 在联网前拒绝危险命令", () => {
         timeout: 10000,
       },
     );
-    assert.match(JSON.parse(stdout).error, /仅允许单条 SELECT|尚未开放该函数/);
+    assert.match(
+      JSON.parse(stdout).error,
+      /仅允许单条 SELECT|尚未开放该函数|美元引号/,
+    );
   }
 });

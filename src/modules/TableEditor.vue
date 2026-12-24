@@ -156,7 +156,8 @@ async function submit() {
     draft.value = undefined;
     plan.value = undefined;
     message.success("已提交，变更前副本保留 7 天");
-    ws.invalidate(t.id);
+    ws.invalidate(t.id, t.object);
+    if (d.keys) t.locate = { keys: d.keys, column: d.column };
     // 结构变更只刷新元数据，普通查询仅在原始预览 SQL 未被改写时刷新。
     if (ws.tab === t && (t.view !== "query" || t.executed === t.text.trim()))
       await ws.refresh();

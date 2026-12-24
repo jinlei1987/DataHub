@@ -29,7 +29,8 @@ final class TableEdit {
         Table tab = Table.parse(target, req.path("table").asText());
         boolean preview = req.path("action").asText().equals("edit_preview");
         boolean restore = req.path("action").asText().equals("edit_restore");
-        boolean cell = req.path("kind").asText().equals("cell");
+        boolean batch = req.path("kind").asText().equals("batch");
+        boolean cell = batch || req.path("kind").asText().equals("cell");
         // MySQL DDL 隐式提交，只允许单条白名单 DDL。行编辑在事务内锁定再比对。
         boolean transactional = !preview && (cell || !tab.mysql());
         if (transactional) db.setAutoCommit(false);
@@ -59,9 +60,11 @@ final class TableEdit {
             }
             if (!preview) checkDefinition(fields, req, restore);
             var result =
-                    cell
-                            ? RowEdit.execute(db, tab, fields, req, preview, restore)
-                            : structure(db, tab, fields, req, preview, restore);
+                    batch
+                            ? RowEdit.batch(db, tab, fields, req, preview, restore)
+                            : cell
+                                    ? RowEdit.execute(db, tab, fields, req, preview, restore)
+                                    : structure(db, tab, fields, req, preview, restore);
             if (transactional) db.commit();
             return result;
         } catch (Exception ex) {
@@ -82,7 +85,9 @@ final class TableEdit {
     private static void checkDefinition(List<ColumnInfo> fields, JsonNode req, boolean restore) {
         var current = JSON.valueToTree(fields);
         var expected = req.path("definition").deepCopy();
-        if (restore && !req.path("kind").asText().equals("cell")) {
+        if (restore
+                && !req.path("kind").asText().equals("cell")
+                && !req.path("kind").asText().equals("batch")) {
             for (var f : expected) {
                 if (f.path("name").equals(req.path("column"))) {
                     if (req.path("kind").asText().equals("rename")) {

@@ -149,6 +149,12 @@ pub async fn mongo_request(p: &Profile, password: &str, action: &str, text: &str
         let names = db.list_collection_names().await.map_err(|_| fail)?;
         return Ok(json!({"objects":names,"version":"MongoDB"}));
     }
+    let opts: Value = if action == "mongo_page" {
+        serde_json::from_str(text).map_err(|_| "查询参数错误")?
+    } else {
+        Value::Null
+    };
+    let text = opts["text"].as_str().unwrap_or(text);
     let (name, filter) = text.trim().split_once('\n').unwrap_or((text.trim(), "{}"));
     if name.is_empty() || name.contains('\0') {
         return Err("第一行请输入集合名，其余行填写 JSON 条件".into());
@@ -157,30 +163,71 @@ pub async fn mongo_request(p: &Profile, password: &str, action: &str, text: &str
     if !safe_filter(&mongodb::bson::Bson::Document(filter.clone())) {
         return Err("禁止执行脚本和写入操作".into());
     }
-    let mut cursor = db
-        .collection::<Document>(name)
+    let collection = db.collection::<Document>(name);
+    if action == "mongo_indexes" {
+        let mut indexes = collection.list_indexes().await.map_err(|_| fail)?;
+        let mut keys = vec![];
+        while let Some(index) = indexes.try_next().await.map_err(|_| fail)? {
+            keys.push(index.keys.to_string())
+        }
+        return Ok(json!({"indexes":keys}));
+    }
+    let skip = opts["skip"].as_u64().unwrap_or(0);
+    let size = opts["size"].as_u64().unwrap_or(100);
+    if !(1..=500).contains(&size) || skip > 10_000_000 {
+        return Err("分页参数不合法".into());
+    }
+    let mut sort = Document::new();
+    let mut projection = Document::new();
+    for (key, doc) in [("sort", &mut sort), ("projection", &mut projection)] {
+        if let Some(obj) = opts[key].as_object() {
+            for (k, v) in obj {
+                if k.is_empty() || k.contains(['$', '\0']) || k.len() > 256 {
+                    return Err("字段名无效".into());
+                }
+                let n = v.as_i64().ok_or("排序和投影值必须为数字")?;
+                if !(if key == "sort" {
+                    n == 1 || n == -1
+                } else {
+                    n == 1 || n == 0
+                }) {
+                    return Err("投影仅允许 0/1，排序仅允许 1/-1".into());
+                }
+                doc.insert(k, n as i32);
+            }
+        }
+    }
+    if !sort.contains_key("_id") {
+        sort.insert("_id", 1);
+    }
+    let mut cursor = collection
         .find(filter)
-        .limit(101)
+        .sort(sort)
+        .projection(projection)
+        .skip(skip)
+        .limit((size + 1) as i64)
         .batch_size(20)
         .await
         .map_err(|_| fail)?;
     let mut rows = vec![];
-    let mut size = 0;
+    let mut bytes = 0;
     let mut more = false;
     while let Some(mut row) = cursor.try_next().await.map_err(|_| fail)? {
-        if rows.len() == 100 {
+        if rows.len() == size as usize {
             more = true;
             break;
         }
         let id = row.remove("_id").map(|i| i.to_string()).unwrap_or_default();
-        let data = serde_json::to_string(&row).map_err(|_| "文档格式错误")?;
-        size += data.len();
-        if size > 2_000_000 {
+        let data =
+            serde_json::to_string(&mongodb::bson::Bson::Document(row).into_canonical_extjson())
+                .map_err(|_| "文档格式错误")?;
+        bytes += data.len();
+        if bytes > 2_000_000 {
             return Err("文档体积过大，请缩小范围".into());
         }
         rows.push(vec![id, data]);
     }
-    Ok(json!({"columns":["_id","文档"],"rows":rows,"more":more}))
+    Ok(json!({"columns":["_id","文档"],"rows":rows,"more":more,"stable":true}))
 }
 
 pub async fn redis_connection(

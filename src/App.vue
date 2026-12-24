@@ -35,18 +35,26 @@ import {
 } from "ant-design-vue";
 import zhCN from "ant-design-vue/es/locale/zh_CN";
 import { useWorkspace } from "./stores/workspace";
-import { desktop, titleOf, typeOf, names } from "./api/client";
+import { message } from "ant-design-vue";
+import { api, desktop, titleOf, typeOf, names } from "./api/client";
 import DataTransfer from "./modules/DataTransfer.vue";
 import WorkspaceTabs from "./modules/WorkspaceTabs.vue";
 import Connections from "./modules/Connections.vue";
 import RecycleBin from "./modules/RecycleBin.vue";
+import QueryArchive from "./modules/QueryArchive.vue";
+import ScriptRunner from "./modules/ScriptRunner.vue";
 import Results from "./modules/Results.vue";
 import TableDesigner from "./modules/TableDesigner.vue";
-import SqlEditor from "./components/SqlEditor.vue";
+import SqlEditor, { releaseModels } from "./components/SqlEditor.vue";
 import { version } from "../package.json";
 const ws = useWorkspace(),
   editor = ref<InstanceType<typeof SqlEditor>>(),
   side = ref<InstanceType<typeof Connections>>();
+watch(
+  () => ws.tabs.map((t) => t.key),
+  (keys) => releaseModels(keys),
+  { flush: "post" },
+);
 const sidebar = ref(true),
   historyOpen = ref(false),
   keys = ref(false),
@@ -94,6 +102,44 @@ function drag(event: PointerEvent, orientation: string) {
 function openQuery() {
   ws.create(ws.current.id);
 }
+const historyText = ref(""),
+  historyStatus = ref("all");
+const historyRows = computed(() =>
+  ws.history.filter(
+    (h) =>
+      (historyStatus.value === "all" ||
+        h.ok === (historyStatus.value === "ok")) &&
+      [h.text, ws.connections.find((c) => c.id === h.id)?.profile.name, h.time]
+        .join(" ")
+        .toLowerCase()
+        .includes(historyText.value.toLowerCase()),
+  ),
+);
+const dirty = computed(
+  () => ws.tabs.some((t) => ws.dirtyTab(t) || !!t.running) || ws.pendingModal,
+);
+if (desktop)
+  watch(dirty, (v) => {
+    void api("workspace_dirty", { dirty: v }).catch(() => {});
+  });
+async function file(save: boolean) {
+  const t = ws.tab;
+  if (!t || t.view !== "query") return;
+  const contents = t.text;
+  try {
+    const r = await api<string | null>("sql_file", {
+      content: save ? contents : null,
+    });
+    if (r === null) return;
+    if (save) {
+      t.initial = contents;
+      t.name = r;
+      message.success("已保存 SQL 文件");
+    } else ws.create(t.id, "SQL 文件", r);
+  } catch (e) {
+    message.error(String(e));
+  }
+}
 const blocked = () =>
   !!document.querySelector(
     '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open',
@@ -108,7 +154,11 @@ function keydown(e: KeyboardEvent) {
   else if (key === "h" && e.shiftKey) historyOpen.value = true;
   else if (key === "s" && ws.tab?.view === "design") designer.value?.save();
   else if (ws.tab?.view !== "query") return;
+  else if (key === "s" && sql.value) void file(true);
+  else if (key === "o" && sql.value) void file(false);
   else if (key === "f" && e.shiftKey && sql.value) editor.value?.formatQuery();
+  else if (key === "enter" && e.shiftKey && sql.value)
+    editor.value?.currentStatement();
   else if (key === "enter") ws.run(editor.value?.selection());
   else return;
   e.preventDefault();
@@ -179,7 +229,11 @@ onBeforeUnmount(() => {
         </button>
       </header>
       <div class="body">
-        <Connections :visible="sidebar" ref="side" />
+        <Connections
+          :visible="sidebar"
+          ref="side"
+          @transfer="(id, o) => transfer?.show(id, o)"
+        />
         <div
           v-show="sidebar"
           class="divider y"
@@ -217,7 +271,30 @@ onBeforeUnmount(() => {
               >
                 <ListFilter />格式化
               </button>
-              <span class="spacer" />
+              <button
+                v-if="sql && desktop"
+                title="打开 SQL 文件 ⌘ O"
+                @click="file(false)"
+              >
+                打开
+              </button>
+              <button
+                v-if="sql && desktop"
+                title="保存 SQL 文件 ⌘ S"
+                @click="file(true)"
+              >
+                保存
+              </button>
+              <button
+                v-if="sql"
+                title="运行当前语句 ⇧ ⌘ ↵"
+                @click="editor?.currentStatement()"
+              >
+                当前语句</button
+              ><ScriptRunner
+                v-if="ws.catalogs[ws.tab.id]?.paging"
+                :key="ws.active"
+              /><span class="spacer" />
               <span class="muted" v-if="!sql">{{
                 engine === "redis"
                   ? "SCAN 模式或 DEL 键名"
@@ -229,7 +306,8 @@ onBeforeUnmount(() => {
                 :value="ws.tab.id"
                 :bordered="false"
                 :dropdown-match-select-width="false"
-                @change="(id) => ws.create(String(id))"
+                title="在目标连接新建副本，不自动执行"
+                @change="(id) => ws.create(String(id), undefined, ws.tab?.text)"
                 :options="
                   ws.connections
                     .filter((c) => ws.catalogs[c.id])
@@ -238,7 +316,13 @@ onBeforeUnmount(() => {
                       label:
                         c.profile.name +
                         ' / ' +
-                        (c.profile.database || titleOf(c)),
+                        (c.profile.database || titleOf(c)) +
+                        (c.id === 'demo'
+                          ? ''
+                          : ' · ' +
+                            c.profile.username +
+                            ' · ' +
+                            names[c.profile.env]),
                     }))
                 "
               />
@@ -291,12 +375,30 @@ onBeforeUnmount(() => {
           <span v-else-if="ws.tab.result"><Clock3 />{{ ws.tab.ms }} ms</span>
         </template>
         <template v-else-if="ws.tab">
-          <span v-if="ws.tab.running">正在查询</span
+          <span v-if="ws.tab.running">正在查询</span>
+          <span
+            v-else-if="
+              ws.tab.result &&
+              (ws.tab.outdated || ws.tab.text !== ws.tab.executedDoc)
+            "
+            class="failure"
+            >{{
+              ws.tab.error
+                ? "查询失败 · 上次结果"
+                : ws.tab.outdated
+                  ? "结果可能已过期"
+                  : "SQL 已改动 · 上次结果"
+            }}
+            {{ ws.tab.executedAt }}</span
           ><span
             v-else-if="ws.tab.ms"
             :class="ws.tab.error ? 'failure' : 'success'"
             ><component :is="ws.tab.error ? CircleAlert : CheckCircle2" />{{
-              ws.tab.error ? "查询失败" : "执行成功"
+              ws.tab.error
+                ? "查询失败"
+                : ws.tab.outdated || ws.tab.executedDoc !== ws.tab.text
+                  ? "上次结果"
+                  : "执行成功"
             }}</span
           >
           <span v-if="ws.tab.ms"><Clock3 />{{ ws.tab.ms }} ms</span>
@@ -313,9 +415,21 @@ onBeforeUnmount(() => {
       @close="historyOpen = false"
       width="420"
       ><p class="muted">仅保留当前会话最近 50 条，点击可在新标签页打开。</p>
-      <p v-if="!ws.history.length">暂无历史记录</p>
+      <QueryArchive v-if="desktop" @close="historyOpen = false" />
+      <div class="history-tools">
+        <input
+          type="search"
+          v-model="historyText"
+          placeholder="查找 SQL、连接或时间"
+        /><select v-model="historyStatus">
+          <option value="all">全部</option>
+          <option value="ok">成功</option>
+          <option value="error">失败</option>
+        </select>
+      </div>
+      <p v-if="!historyRows.length">暂无历史记录</p>
       <button
-        v-for="(h, i) in ws.history"
+        v-for="(h, i) in historyRows"
         :key="i"
         class="history"
         @click="

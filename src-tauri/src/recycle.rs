@@ -43,7 +43,11 @@ pub fn check_target(p: &Profile, name: &str) -> Result<()> {
     p.validate()
 }
 impl Service {
-    async fn verified(&self, p: &Profile, password: &str) -> Result<MultiplexedConnection> {
+    pub(crate) async fn verified(
+        &self,
+        p: &Profile,
+        password: &str,
+    ) -> Result<MultiplexedConnection> {
         let mut conn = redis_connection(p, password).await.map_err(|_| PASSWORD)?;
         let mut auth = redis::cmd("AUTH");
         // 仅采用默认用户的单参数认证，拒绝没有设置密码的实例。
@@ -129,7 +133,17 @@ impl Service {
         }
         let (id, data) = self.db.read_copy(item)?;
         let copy = self.bin.vault.open(&format!("{id}:{item}"), data)?;
+        if copy
+            .edit
+            .as_ref()
+            .is_some_and(|e| e["kind"] == "redisValue")
+        {
+            return self.restore_string(&id, item, copy).await;
+        }
         if let Some(payload) = copy.edit {
+            if payload["kind"] == "transfer" {
+                return Err("仅支持核对传输记录，不会自动删除目标行".into());
+            }
             return self.restore_edit(item, &id, payload).await;
         }
         let (p, remember) = self.db.get(&id)?;
@@ -162,6 +176,68 @@ impl Service {
                 .map(|s| {
                     if let Some(change) = s.edit {
                         row["kind"] = change["kind"].clone();
+                        if row["kind"] == "transfer" {
+                            row["count"] =
+                                serde_json::json!(change["data"]["rows"].as_array().map(Vec::len))
+                        }
+                        if row["kind"] == "cell" || row["kind"] == "batch" {
+                            let summary = |item: &Value, old: &Value| {
+                                let safe = |key: &str, v: &Value| -> String {
+                                    let Some(text) = v.as_str() else {
+                                        return "NULL".into();
+                                    };
+                                    if !crate::redis_value::safe(key)
+                                        || !crate::redis_value::safe(text)
+                                        || text.len() > 96
+                                        || text.starts_with(['[', '{'])
+                                    {
+                                        return "******".into();
+                                    }
+                                    v.to_string()
+                                };
+                                let keys = item["keys"]
+                                    .as_object()
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|(k, v)| format!("{k}={}", safe(k, v)))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let col = item["column"].as_str().unwrap_or_default();
+                                format!(
+                                    "{keys} · {col}  {} → {}",
+                                    safe(col, &item["value"]),
+                                    safe(col, old)
+                                )
+                            };
+                            row["diff"] = if row["kind"] == "cell" {
+                                serde_json::json!([summary(&change, &change["old"])])
+                            } else {
+                                serde_json::json!(change["cells"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .enumerate()
+                                    .map(|(i, c)| summary(c, &change["old"][i]))
+                                    .collect::<Vec<_>>())
+                            };
+                        }
+                        if row["kind"] == "schema" {
+                            row["diff"] = serde_json::json!(change["edits"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|f| format!(
+                                    "{} · {} → {}",
+                                    f["name"],
+                                    f["type"],
+                                    if f["original"] == "" {
+                                        "保留新增字段"
+                                    } else {
+                                        f["original"].as_str().unwrap_or_default()
+                                    }
+                                ))
+                                .collect::<Vec<_>>());
+                        }
                         if change["addOnly"] == true {
                             row["kind"] = Value::String("add".into());
                         }

@@ -12,7 +12,34 @@ import { RefreshCw, ShieldCheck, Undo2, Trash2 } from "lucide-vue-next";
 import { api, names, desktop } from "../api/client";
 import { useWorkspace } from "../stores/workspace";
 
+import { mask } from "../api/privacy";
+async function verify(item: Item) {
+  busy.value = true;
+  try {
+    const r = await api<{
+      matched: number;
+      missing: number;
+      different: number;
+    }>("transfer_verify", { item: item.id });
+    item.check =
+      "一致 " +
+      r.matched +
+      " · 缺失 " +
+      r.missing +
+      " · 不一致 " +
+      r.different +
+      "。只核对当前数据，不推断上次提交状态。";
+  } catch (e) {
+    message.error(String(e));
+  } finally {
+    busy.value = false;
+  }
+}
+const keyword = ref("");
 const labels = {
+  transfer: "传输核对",
+  redisValue: "Redis 字符串修改",
+  batch: "批量数据修改",
   cell: "数据修改",
   rename: "字段改名",
   schema: "字段定义修改（恢复不删除新增列）",
@@ -21,6 +48,9 @@ const labels = {
 };
 interface Item {
   kind?: keyof typeof labels;
+  diff?: string[];
+  count?: number;
+  check?: string;
   previousFields?: { name: string; type: string }[];
   id: string;
   owner: string;
@@ -154,6 +184,9 @@ async function resolve() {
         />
         <p v-if="problem" class="failure" role="alert">{{ problem }}</p>
       </template>
+      <p v-else-if="profile.kind !== 'redis'">
+        无法保证这项操作可恢复，已禁止直接运行。请使用对应的表编辑与预览功能。
+      </p>
       <p v-else>
         无法保证这项操作可恢复，已禁止执行。当前仅支持使用密码认证的 Redis 7+
         默认用户单键删除，不支持通配符、批量删除和 DROP。
@@ -171,10 +204,31 @@ async function resolve() {
       保留剩余有效期，不覆盖同名键。退出期间到期的副本将在下次启动时清除。
     </p>
     <a-empty v-if="!rows.length && !loading" description="回收站为空" />
-    <article v-for="item in rows" :key="item.id" class="bin-body bin-item">
+    <input
+      type="search"
+      v-model="keyword"
+      placeholder="查找连接、表名或日期"
+      class="bin-search"
+    />
+    <article
+      v-for="item in rows.filter((r) =>
+        [source(r.owner)?.name, r.label, time(r.created)]
+          .join(' ')
+          .toLowerCase()
+          .includes(keyword.toLowerCase()),
+      )"
+      :key="item.id"
+      class="bin-body bin-item"
+    >
       <strong
         >{{ item.kind ? labels[item.kind] : "Redis 键" }} ·
-        {{ item.label }}</strong
+        {{ mask(item.label) }}</strong
+      >
+      <template v-if="item.kind === 'transfer'"
+        ><span>预检 {{ item.count }} 行 · 不自动删除或重放</span
+        ><a-button :loading="busy" @click="verify(item)"
+          >按主键核对目标表</a-button
+        >{{ item.check }}</template
       >
       <details v-if="item.previousFields">
         <summary>原字段定义 · 不自动删列</summary>
@@ -194,7 +248,7 @@ async function resolve() {
       >
       <div class="actions">
         <a-button
-          v-if="item.kind !== 'add'"
+          v-if="item.kind !== 'add' && item.kind !== 'transfer'"
           @click="choice = { item, restore: true }"
           ><Undo2 />恢复</a-button
         >
@@ -218,7 +272,16 @@ async function resolve() {
     @ok="resolve"
   >
     <div v-if="choice" class="bin-body">
-      <code>{{ choice.item.label }}</code>
+      <code>{{ mask(choice.item.label) }}</code>
+      <span>{{ time(choice.item.expires) }} 到期</span>
+      <template v-if="choice.restore && choice.item.diff?.length"
+        ><strong>提交值 → 恢复值</strong>
+        <div style="max-height: 30vh; overflow: auto; overflow-wrap: anywhere">
+          <div v-for="(line, i) in choice.item.diff" :key="i">
+            {{ mask(line) }}
+          </div>
+        </div></template
+      >
       <span
         >{{ source(choice.item.owner)?.name }} · DB
         {{ source(choice.item.owner)?.database }}</span
@@ -236,6 +299,14 @@ async function resolve() {
   </a-modal>
 </template>
 <style scoped>
+.bin-search {
+  width: 100%;
+  background: var(--wash);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: var(--gap);
+  border-radius: var(--radius);
+}
 .bin-body {
   display: grid;
   gap: var(--pad);

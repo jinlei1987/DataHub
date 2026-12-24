@@ -71,9 +71,13 @@ impl Repository {
         Ok((profile, remembered))
     }
     pub fn secret(&self, id: &str) -> Result<String> {
-        String::from_utf8(
-            get_generic_password(STORE, id).map_err(|_| "请授权访问钥匙串或重新新建连接")?,
-        )
+        String::from_utf8(get_generic_password(STORE, id).map_err(|err| {
+            if err.code() == -25300 {
+                "需要重新认证"
+            } else {
+                "请授权访问 macOS 钥匙串"
+            }
+        })?)
         .map_err(|_| FAILED.into())
     }
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -90,7 +94,15 @@ impl Repository {
     pub fn update(&self, id: &str, p: &Profile, password: Option<&str>) -> Result<()> {
         p.validate()?;
         let (_, saved) = self.get(id)?;
-        let old = if saved { Some(self.secret(id)?) } else { None };
+        let old = if saved {
+            match self.secret(id) {
+                Ok(value) => Some(value),
+                Err(e) if e == "需要重新认证" => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
         let mut db = self.open()?;
         let tx = db.transaction().map_err(|_| FAILED)?;
         let config = serde_json::to_string(p).map_err(|_| FAILED)?;

@@ -182,10 +182,28 @@ function reset(refresh = false) {
     onOk: apply,
   });
 }
+import ObjectDetails from "./ObjectDetails.vue";
+const info = ref<InstanceType<typeof ObjectDetails>>();
 function actions(event: MouseEvent, field: Definition, i: number) {
   selected.value = i;
   menu.value?.show(event, [
     { label: "复制字段名", run: () => copyText(field.name) },
+    {
+      label: "复制为新字段",
+      disabled: !!field.locked || !allowed.value || rows.value.length >= 128,
+      run: () => {
+        const idx = rows.value.length;
+        search.value = "";
+        replace(idx, {
+          ...field,
+          name: field.name + "_copy",
+          primary: false,
+          nullable: true,
+          suffix: "",
+        });
+        focus(idx);
+      },
+    },
     {
       label: "重命名",
       disabled: !allowed.value || !!field.locked,
@@ -226,7 +244,12 @@ watch(original, () => menu.value?.close());
       >
         <RefreshCw />
       </button>
-      <span class="spacer" />
+      <button
+        v-if="ws.catalogs[ws.tab.id]?.paging"
+        @click="info?.show(ws.current, ws.tab!.object!, '索引')"
+      >
+        索引与约束</button
+      ><span class="spacer" />
       <div class="search">
         <Search /><input
           type="search"
@@ -438,7 +461,9 @@ watch(original, () => menu.value?.close());
         <span v-else>直接编辑单元格，按 ⌘ S 预览并保存</span>
       </footer>
     </template>
-    <ContextMenu ref="menu" /><SchemaReview ref="review" />
+    <ObjectDetails ref="info" /><ContextMenu ref="menu" /><SchemaReview
+      ref="review"
+    />
   </section>
 </template>
 <style scoped>
