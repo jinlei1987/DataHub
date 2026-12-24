@@ -1,6 +1,6 @@
 # 数据库开发测试环境申请
 
-我们在开发数据库客户端 DataHub，希望在 Apple Silicon 的 Docker Desktop 上做 JDBC 连接、元数据和 SQL 兼容性测试。请提供以下产品的单机开发或试用版本及授权说明，优先 Linux ARM64（aarch64）。如只有 Linux x86_64 版本，请注明 CPU 指令集、虚拟化要求和最低资源配置。
+我们在开发 OpsHub 的数据库模块，希望在 Apple Silicon 的 Docker Desktop 上做 JDBC 连接、元数据和 SQL 兼容性测试。请提供以下产品的单机开发或试用版本及授权说明，优先 Linux ARM64（aarch64）。如只有 Linux x86_64 版本，请注明 CPU 指令集、虚拟化要求和最低资源配置。
 
 |产品|需要的资料|
 |---|---|

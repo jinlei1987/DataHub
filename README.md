@@ -4,16 +4,16 @@
 <h1 align="center">OpsHub</h1>
 <p align="center">按项目管理数据库、SSH 主机与 Docker 的桌面运维工作台</p>
 <p align="center">
-  <a href="#下载安装">下载稳定版 v0.7.2</a> ·
+  <a href="#下载安装">下载预览版 v0.8.0-beta.1</a> ·
   <a href="docs/guide.md">使用指南</a> ·
-  <a href="docs/plan.md">运维工作台计划</a> ·
-  <a href="https://github.com/jinlei1987/DataHub/issues">反馈问题</a> ·
+  <a href="docs/plan.md">开发计划</a> ·
+  <a href="https://github.com/jinlei1987/OpsHub/issues">反馈问题</a> ·
   <a href="#投币支持">投币支持</a>
 </p>
 
 在一个项目里找到数据库、服务器和 Docker 引擎。先查容器日志，再打开 SSH 终端排查，切回查询页时，之前的结果还在。无需部署 OpsHub 服务端，打开内置「零售示例」即可离线试用。
 
-**OpsHub v0.8.0-beta.1 是预览版。** 当前稳定版 [DataHub v0.7.2](https://github.com/jinlei1987/DataHub/releases/tag/v0.7.2) 主要提供数据库功能。两个版本共用本机工作区，请先退出旧版并备份应用数据，避免同时运行。
+**从 DataHub 升级？** OpsHub v0.8.0-beta.1 是预览版，稳定版 [DataHub v0.7.2](https://github.com/jinlei1987/OpsHub/releases/tag/v0.7.2) 主要提供数据库功能。两个版本共用本机工作区，请先退出旧版并[备份应用数据](docs/guide.md#升级与回退)，避免同时运行。
 
 | 入口 | 可以做什么 |
 | --- | --- |
@@ -25,12 +25,14 @@
 
 ## 下载安装
 
+以下安装包均为 **OpsHub v0.8.0-beta.1**。安装包内含 Java 17，离线试用示例库无需安装 Java、Docker 或数据库服务。
+
 | 平台 | 安装包 | 安装方法 |
 | --- | --- | --- |
-| macOS 13 及以上 · Apple Silicon | [下载 ARM64 DMG](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/DataHub-0.7.2-macOS-arm64.dmg) | 打开磁盘映像，将 DataHub 拖到「应用程序」 |
-| Windows · x64 | [下载 x64 EXE](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/DataHub-0.7.2-Windows-x64-setup.exe) | 运行安装向导，缺少 WebView2 时需联网安装该组件 |
+| macOS 13 及以上 · Apple Silicon | [下载 ARM64 DMG](https://github.com/jinlei1987/OpsHub/releases/download/v0.8.0-beta.1/OpsHub-0.8.0-beta.1-macOS-arm64.dmg) | 打开磁盘映像，将 OpsHub 拖到「应用程序」 |
+| Windows · x64 | [下载 x64 EXE](https://github.com/jinlei1987/OpsHub/releases/download/v0.8.0-beta.1/OpsHub-0.8.0-beta.1-Windows-x64-setup.exe) | 运行安装向导，缺少 WebView2 时需联网安装该组件 |
 
-[查看发布说明](https://github.com/jinlei1987/DataHub/releases/tag/v0.7.2) · [下载 SHA-256 校验文件](https://github.com/jinlei1987/DataHub/releases/download/v0.7.2/SHA256SUMS.txt)
+[发布说明与源码](https://github.com/jinlei1987/OpsHub/releases/tag/v0.8.0-beta.1) · [下载 SHA-256 校验文件](https://github.com/jinlei1987/OpsHub/releases/download/v0.8.0-beta.1/SHA256SUMS.txt)
 
 Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签名。系统可能提示无法验证开发者或发布者，请核对下载来源和文件校验值。
 
@@ -38,7 +40,17 @@ Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签�
 
 1. 在「演示项目」里展开「本地环境 → 数据库 → 零售示例 → 表」，打开 `orders` 查看订单。
 2. 点击结果表头排序，或选中一块数据，右键复制为 JSON。示例数据保存在内存中，试用无需数据库账号。
-3. 准备接入自己的数据库时，点右上角「新建连接」，选择类型，填入地址、端口和登录信息，先「测试连接」，再「保存并连接」。
+3. 准备接入自己的数据库时，点「数据库」目录右侧的加号，选择类型，填入地址、端口和登录信息，先「测试连接」，再「保存并连接」。
+
+### 排查一次服务异常
+
+1. 在项目下添加 Docker 引擎，按 Compose 分组找到容器。点「容器详情」核对端口映射，在「最近 200 行日志」里搜索报错。
+2. 双击同一项目下的服务器，新开一个 SSH 标签。点「主机监控」看 CPU 和内存趋势，或用四分屏对照多台主机。终端命令会直接在远端执行。
+3. 需要模型协助时，先把报错里的账号、地址和密钥去掉，再到「AI 中心」手动发送。OpsHub 不会自动把日志或查询结果发给模型。
+
+![Docker 容器详情示例，使用模拟数据展示端口、挂载和网络](docs/screenshots/opshub-docker.png)
+
+[SSH 工作区](docs/guide.md#ssh-工作区) · [Docker 管理](docs/guide.md#docker-管理) · [AI 中心](docs/guide.md#ai-中心)
 
 ### 哪些数据库能直接连？
 
@@ -57,7 +69,7 @@ Mac 版使用本地临时签名，未经 Apple 公证。Windows 安装包未签�
 
 - **查询**　运行选区或当前语句，格式化 SQL，查看历史，按需加密保存查询。编辑器支持受限只读查询，写入请走专用界面。
 - **看表**　按字段筛选、跨页排序、冻结或隐藏列。表头可同时显示字段名和注释，支持选区复制和 CSV 导出。
-- **改数据**　从对象树打开有主键的普通表，双击单元格编辑，或按 `F2` 暂存同页多处修改，提交前核对差异。
+- **改数据**　从对象树打开有主键的普通表，新增或复制记录，双击单元格编辑，或按 `F2` 暂存同页多处修改，提交前核对差异。
 - **设计表**　在网格内编辑字段名、类型、长度、精度、可空性、默认值和注释。多处修改可一起预览 SQL。可能截断数据或无法安全重建的变更会被拦截。
 - **传输数据**　在 MySQL 和 PostgreSQL 之间按列映射，预检后逐表追加到已有目标表。单表最多 1 万行，目标须有主键。
 
@@ -118,9 +130,9 @@ Mac 可运行 `pnpm exec tauri build --bundles app`。Windows 安装程序的完
 
 </details>
 
-[功能核对清单](docs/0.7.0.md) · [开发计划](docs/plan.md) · [提交问题](https://github.com/jinlei1987/DataHub/issues)
+[功能核对清单](docs/0.7.0.md) · [开发计划](docs/plan.md) · [提交问题](https://github.com/jinlei1987/OpsHub/issues)
 
-反馈时请附上客户端版本、操作系统、数据库类型和复现步骤。请遮挡地址、账号、密码和业务数据。
+反馈时请附上客户端版本、操作系统、涉及的功能和复现步骤。请遮挡地址、账号、密码和业务数据。
 
 ## 投币支持
 
