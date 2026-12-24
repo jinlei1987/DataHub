@@ -97,6 +97,18 @@ test("刷新保留筛选，重新认证默认长期保存并允许取消", async
   await page.getByTitle("隔离连接", { exact: true }).click();
   const option = page.getByRole("checkbox", { name: /长期记住密码/ });
   await expect(option).toBeChecked();
+  const fields = page.locator(".unlock-fields");
+  await expect
+    .poll(() =>
+      fields.evaluate((group) => {
+        const [password, remember] = group.children;
+        return Math.round(
+          remember.getBoundingClientRect().top -
+            password.getBoundingClientRect().bottom,
+        );
+      }),
+    )
+    .toBe(12);
   await page.getByText(/长期记住密码（macOS 钥匙串）/).click();
   await expect(option).not.toBeChecked();
   await page.getByText(/长期记住密码（macOS 钥匙串）/).click();

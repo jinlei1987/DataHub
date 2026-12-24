@@ -736,14 +736,24 @@ defineExpose({ newConnection });
     :confirm-loading="pending"
     @cancel="ws.login = undefined"
     @ok="unlock"
-    ><p>{{ ws.login?.profile.name }}</p>
-    <a-input-password
-      v-model:value="pass"
-      placeholder="连接密码"
-      @press-enter="unlock"
-      :visibility-toggle="false"
-    /><a-checkbox :disabled="pending" v-model:checked="rememberUnlock"
-      >长期记住密码（macOS 钥匙串）</a-checkbox
-    ></a-modal
   >
+    <p>{{ ws.login?.profile.name }}</p>
+    <div class="unlock-fields">
+      <a-input-password
+        v-model:value="pass"
+        placeholder="连接密码"
+        @press-enter="unlock"
+        :visibility-toggle="false"
+      />
+      <a-checkbox :disabled="pending" v-model:checked="rememberUnlock">
+        长期记住密码（macOS 钥匙串）
+      </a-checkbox>
+    </div>
+  </a-modal>
 </template>
+<style scoped>
+.unlock-fields {
+  display: grid;
+  row-gap: var(--pad);
+}
+</style>
