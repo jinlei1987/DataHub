@@ -4,7 +4,9 @@ import { message, Checkbox as ACheckbox } from "ant-design-vue";
 import { api } from "../api/client";
 import { mask } from "../api/privacy";
 import { useWorkspace } from "../stores/workspace";
-const ws = useWorkspace(),
+import { useOps } from "../stores/ops";
+const hub = useOps(),
+  ws = useWorkspace(),
   include = ref(false),
   busy = ref(false);
 const emit = defineEmits<{ close: [] }>();
@@ -17,10 +19,13 @@ async function archive(save: boolean) {
   if (busy.value) return;
   busy.value = true;
   try {
+    const project = hub.project;
     const drafts = ws.tabs
-      .filter((t) => t.view === "query")
+      .filter((t) => t.view === "query" && hub.owner(t.id) === project)
       .map((t) => ({ id: t.id, name: t.name, text: t.text }));
-    const logs = include.value ? ws.history : [];
+    const logs = include.value
+      ? ws.history.filter((h) => hub.owner(h.id) === project)
+      : [];
     if (
       save &&
       (drafts.some((d) => !safe(d.name) || !safe(d.text)) ||
@@ -28,6 +33,7 @@ async function archive(save: boolean) {
     )
       throw Error("含疑似敏感信息，请先移除相关内容或取消包含历史");
     const data = await api<string | null>("query_archive", {
+      project,
       content: save ? JSON.stringify({ drafts, logs }) : null,
     });
     if (data === null) return;
@@ -41,7 +47,8 @@ async function archive(save: boolean) {
       drafts: typeof drafts;
       logs: typeof logs;
     };
-    const exists = (id: string) => ws.connections.some((c) => c.id === id);
+    const exists = (id: string) =>
+      hub.owner(id) === project && !!ws.rememberScope(id);
     const valid = input.drafts.filter((d) => exists(d.id));
     valid.forEach((d) => ws.create(d.id, d.name, d.text));
     ws.history = [
@@ -67,7 +74,7 @@ async function archive(save: boolean) {
   <details>
     <summary>加密保存与恢复查询</summary>
     <p>
-      只保存查询文本和标题，使用本机系统凭据加密。恢复时不连接、不执行。表设计及数据草稿请另行处理。
+      仅存档当前项目的查询，使用项目密钥加密。恢复时不连接、不执行。表设计及数据草稿请另行处理。
     </p>
     <a-checkbox v-model:checked="include">同时保存会话历史</a-checkbox>
     <div>

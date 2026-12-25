@@ -1,5 +1,5 @@
-use crate::credentials::{delete_generic_password, get_generic_password, set_generic_password};
 use crate::model::Profile;
+use crate::project_keys as keys;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -64,51 +64,47 @@ impl Repository {
         let id = uuid::Uuid::new_v4().to_string();
         let config = serde_json::to_string(p).map_err(|_| FAILED)?;
         let mut db = self.open()?;
+        let tx = db.transaction().map_err(|_| FAILED)?;
         if let Some(secret) = password {
-            set_generic_password(STORE, &id, secret.as_bytes())
-                .map_err(|_| "保存到系统凭据存储失败，请取消记住密码后重试")?
+            keys::put(
+                &tx,
+                project.unwrap_or_default(),
+                STORE,
+                &id,
+                secret.as_bytes(),
+            )?;
         }
-        let result = (|| -> Result<()> {
-            let tx = db.transaction().map_err(|_| FAILED)?;
-            tx.execute(
-                "INSERT INTO dh_connection (id,profile,remembered) VALUES (?1,?2,?3)",
-                params![id, config, password.is_some()],
-            )
-            .map_err(|_| FAILED)?;
-            if let Some(project) = project {
-                crate::ops::repository::link(&tx, &id, project)?;
-            }
-            tx.commit().map_err(|_| FAILED.to_string())
-        })();
-        if let Err(e) = result {
-            if password.is_some() {
-                let _ = delete_generic_password(STORE, &id);
-            }
-            return Err(e);
+        tx.execute(
+            "INSERT INTO dh_connection (id,profile,remembered) VALUES (?1,?2,?3)",
+            params![id, config, password.is_some()],
+        )
+        .map_err(|_| FAILED)?;
+        if let Some(project) = project {
+            crate::ops::repository::link(&tx, &id, project)?;
         }
+        tx.commit().map_err(|_| FAILED)?;
         Ok(id)
     }
     pub fn get(&self, id: &str) -> Result<(Profile, bool)> {
+        if keys::managed(self) {
+            keys::guard(&self.owner(id)?)?;
+        }
         let (s,remembered):(String,bool)=self.open()?.query_row("SELECT profile,remembered FROM dh_connection WHERE id=?1 AND deleted=0 AND user_deleted=0",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"连接不存在")?;
         let profile = serde_json::from_str(&s).map_err(|_| FAILED)?;
         Ok((profile, remembered))
     }
     pub fn secret(&self, id: &str) -> Result<String> {
-        String::from_utf8(get_generic_password(STORE, id).map_err(|err| {
-            if err == crate::credentials::Error::Missing {
-                "需要重新认证"
-            } else {
-                "请授权访问 系统凭据存储"
-            }
-        })?)
-        .map_err(|_| FAILED.into())
+        String::from_utf8(keys::get(&self.owner(id)?, STORE, id)?).map_err(|_| FAILED.into())
     }
     pub fn remove(&self, id: &str) -> Result<()> {
-        let (_, remembered) = self.get(id)?;
-        if remembered {
-            delete_generic_password(STORE, id).map_err(|_| "无法移除系统凭据存储凭证")?
+        let (_, saved) = self.get(id)?;
+        let mut db = self.open()?;
+        let tx = db.transaction().map_err(|_| FAILED)?;
+        if saved {
+            keys::remove(&tx, &self.owner(id)?, STORE, id)?;
         }
-        self.open()?.execute("UPDATE dh_connection SET remembered=0,user_deleted=1,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[id]).map_err(|_|FAILED)?;
+        tx.execute("UPDATE dh_connection SET remembered=0,user_deleted=1,updated_at=CURRENT_TIMESTAMP WHERE id=?1",[id]).map_err(|_|FAILED)?;
+        tx.commit().map_err(|_| FAILED)?;
         Ok(())
     }
 }
@@ -117,37 +113,18 @@ impl Repository {
     pub fn update(&self, id: &str, p: &Profile, password: Option<&str>) -> Result<()> {
         p.validate()?;
         let (_, saved) = self.get(id)?;
-        let old = if saved {
-            match self.secret(id) {
-                Ok(value) => Some(value),
-                Err(e) if e == "需要重新认证" => None,
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
         let mut db = self.open()?;
         let tx = db.transaction().map_err(|_| FAILED)?;
         let config = serde_json::to_string(p).map_err(|_| FAILED)?;
         if tx.execute("UPDATE dh_connection SET profile=?1, remembered=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?3 AND deleted=0 AND user_deleted=0",params![config,password.is_some(),id]).map_err(|_|FAILED)?!=1{
             return Err(FAILED.into())
         }
-        let changed = old.as_deref() != password;
-        let write_key = |value: Option<&str>| match value {
-            Some(s) => set_generic_password(STORE, id, s.as_bytes()),
-            None => delete_generic_password(STORE, id),
-        };
-        if changed {
-            write_key(password).map_err(|_| "系统凭据存储更新失败，未保存连接")?;
+        if let Some(value) = password {
+            keys::put(&tx, &self.owner(id)?, STORE, id, value.as_bytes())?;
+        } else if saved {
+            keys::remove(&tx, &self.owner(id)?, STORE, id)?;
         }
-        if tx.commit().is_err() {
-            // SQLite 与系统凭据存储无法共用事务，数据库失败时补偿系统凭据存储。
-            if changed {
-                write_key(old.as_deref())
-                    .map_err(|_| "保存失败，请核查系统凭据存储中的连接密码")?;
-            }
-            return Err(FAILED.into());
-        }
+        tx.commit().map_err(|_| FAILED)?;
         Ok(())
     }
 }

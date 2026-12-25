@@ -1,4 +1,12 @@
+import { unlocked } from "../api/project-access";
 import { useOps, type Inventory } from "./ops";
+import {
+  databaseScope,
+  validNamespace,
+  parentId,
+  resolveScope,
+  scopeLabel,
+} from "../api/database-scope";
 import { codeOnly } from "../api/sql";
 import { changed, type Definition } from "../api/schema";
 import { mask, displayResult } from "../api/privacy";
@@ -23,14 +31,14 @@ interface TabTarget {
   previewObject?: string;
 }
 interface Draft extends TabTarget {
-  initial: string;
+  initial: string | null;
   id: string;
   name: string;
   text: string;
   index: number;
 }
 export interface Tab extends TabTarget {
-  initial: string;
+  initial: string | null;
   key: string;
   id: string;
   name: string;
@@ -42,6 +50,9 @@ export interface Tab extends TabTarget {
     "page" | "size" | "fieldFilter" | "sorts" | "total" | "matchAny"
   >;
   result?: Result;
+  cursor?: string;
+  bufferedChars?: number;
+  streaming?: boolean;
   group?: Result[];
   groupIndex?: number;
   mongo?: { projection: Record<string, number>; sort: Record<string, number> };
@@ -65,6 +76,8 @@ export interface Tab extends TabTarget {
   filter?: string;
   selectedField?: string;
   schemaDraft?: Definition[];
+  manual?: boolean;
+  submitting?: boolean;
 }
 interface Log {
   id: string;
@@ -74,6 +87,10 @@ interface Log {
   ok: boolean;
 }
 interface Catalog {
+  database?: string;
+  databases?: string[];
+  schema?: string;
+  schemas?: string[];
   objects: string[];
   truncated?: boolean;
   views?: string[];
@@ -85,7 +102,26 @@ export const useWorkspace = defineStore("workspace", () => {
   const hub = useOps();
   const status = reactive<Record<string, string>>({});
   const saved = ref<Connection[]>([]);
-  const connections = computed(() => [...saved.value, demo]);
+  const roots = computed(() => [...saved.value, demo]);
+  const scopedIds = reactive(new Set<string>());
+  const resolve = (id: string) => resolveScope(roots.value, id);
+  function rememberScope(id: string) {
+    const c = resolve(id);
+    if (c && parentId(id) !== id) scopedIds.add(id);
+    return c;
+  }
+  const connections = computed(() => [
+    ...roots.value,
+    ...Array.from(scopedIds, resolve).filter((c): c is Connection => !!c),
+  ]);
+  function connectionName(id: string) {
+    const c = resolve(id);
+    return c
+      ? [c.profile.name, parentId(id) === id ? "" : scopeLabel(c)]
+          .filter(Boolean)
+          .join(" / ")
+      : "";
+  }
   const drivers = ref<string[]>([]);
   const catalogs = reactive<Record<string, Catalog>>({
     demo: {
@@ -94,6 +130,48 @@ export const useWorkspace = defineStore("workspace", () => {
       version: "SQLite · 内存示例",
     },
   });
+  function databases(root: Connection) {
+    const catalog = catalogs[root.id];
+    if (!catalog?.databases?.length) return [root];
+    return catalog.databases
+      .filter((name) => name === root.profile.database || validNamespace(name))
+      .map((name) =>
+        name === root.profile.database ? root : databaseScope(root, name),
+      );
+  }
+  function schemas(db: Connection) {
+    const catalog = catalogs[db.id];
+    if (!catalog?.schemas?.length) return [db];
+    return catalog.schemas
+      .filter((name) => name === catalog.schema || validNamespace(name, true))
+      .map((name) =>
+        name === catalog.schema
+          ? db
+          : databaseScope(db, db.profile.database, name),
+      );
+  }
+  const queryTargets = computed(() => {
+    const unique = new Map<string, Connection>();
+    for (const c of roots.value)
+      if (catalogs[c.id]) {
+        for (const db of databases(c))
+          for (const scope of schemas(db)) unique.set(scope.id, scope);
+      }
+    for (const c of connections.value) if (catalogs[c.id]) unique.set(c.id, c);
+    // 恢复草稿时不访问远端，但选择器仍应显示原连接名称。
+    if (tab.value?.view === "query") {
+      const restored = resolve(tab.value.id);
+      if (restored) unique.set(restored.id, restored);
+    }
+    return [...unique.values()];
+  });
+  async function switchQuery(id: string, text?: string) {
+    const c = resolve(id);
+    if (!c || busy(id)) return;
+    if (!catalogs[id]) await connect(c);
+    // 切库沿用现有“新建副本”行为，绝不在新库自动提交原语句。
+    if (catalogs[id]) create(id, undefined, text);
+  }
   // JDBC 只请求 TABLE / VIEW。驱动未给类型时保留为其他对象，避免把它当作表。
   const objectTypes = computed(() => {
     const byConnection = new Map<
@@ -173,8 +251,8 @@ export const useWorkspace = defineStore("workspace", () => {
       t.ms = 0;
       t.error = "";
     }
-    const c = saved.value.find((c) => c.id === id);
-    if (c && catalogs[id]) void connect(c);
+    const c = resolve(id);
+    if (c && catalogs[id] && id !== "demo") void connect(c);
   }
   const login = ref<Connection>();
   const tabs = ref<Tab[]>([]);
@@ -216,6 +294,9 @@ export const useWorkspace = defineStore("workspace", () => {
   const pane = ref<"result" | "message">("result");
   const controllers = new Map<string, AbortController>();
   const busy = (id: string) => loading.value.includes(id);
+  const busyFamily = (id: string) =>
+    loading.value.some((key) => parentId(key) === id) ||
+    tabs.value.some((t) => parentId(t.id) === id && !!t.running);
   function theme() {
     dark.value = !dark.value;
     localStorage.setItem("theme", dark.value ? "dark" : "light");
@@ -227,8 +308,10 @@ export const useWorkspace = defineStore("workspace", () => {
         profiles: Connection[];
         drivers: string[];
         ops?: Inventory;
+        unlocked?: string[];
       }>("inventory");
       if (res.ops) hub.state = res.ops;
+      res.unlocked?.forEach((id) => unlocked.add(id));
       saved.value = res.profiles;
       drivers.value = res.drivers;
     } catch (e) {
@@ -241,7 +324,7 @@ export const useWorkspace = defineStore("workspace", () => {
     text?: string,
     target: TabTarget = { view: "query" },
   ) {
-    const c = connections.value.find((c) => c.id === id);
+    const c = rememberScope(id);
     if (!c) return;
     const kind = typeOf(c);
     const defaultText =
@@ -278,8 +361,87 @@ export const useWorkspace = defineStore("workspace", () => {
     if (!catalogs[c.id]) void connect(c, true);
     else create(c.id);
   }
+  function releaseCursor(t: Tab) {
+    const key = t.cursor;
+    t.cursor = undefined;
+    if (key && key !== t.key)
+      void api("sql_session", {
+        request: { id: t.id, tab: key, action: "rollback" },
+      }).catch(() => {});
+  }
+  function canLoad(t: Tab) {
+    return (
+      !!t.cursor &&
+      (t.result?.rows.length ?? 0) < 10000 &&
+      (t.bufferedChars ?? 0) < 8000000
+    );
+  }
+  async function nextBatch(t: Tab, requestId: string) {
+    const key = t.cursor,
+      original = t.result;
+    if (!key || !original) throw Error("查询已结束，请重新运行");
+    try {
+      const page = await api<Result>("sql_session", {
+        request: {
+          action: "next",
+          tab: key,
+          id: t.id,
+          manual: !!t.manual,
+          requestId,
+        },
+      });
+      if (key !== t.cursor || t.result !== original || !tabs.value.includes(t))
+        throw Error("查询结果已切换");
+      if (
+        JSON.stringify(page.columns) !== JSON.stringify(original.columns) ||
+        !page.rows.length
+      )
+        throw Error("返回列或行数异常，请重新运行");
+      if (!page.more) t.cursor = undefined;
+      return displayResult({ ...page, originals: original.originals });
+    } catch (e) {
+      if (key === t.cursor) {
+        releaseCursor(t);
+        if (t.manual) {
+          t.manual = false;
+          throw Error(String(e) + "。事务已中断，请核对状态");
+        }
+      }
+      throw e;
+    }
+  }
+  async function loadMore(t: Tab, advance = false) {
+    if (t.running || t.streaming || !canLoad(t) || !t.result) return;
+    const id = crypto.randomUUID();
+    t.running = id;
+    const original = t.result;
+    try {
+      const page = await nextBatch(t, id);
+      original.rows.push(...page.rows);
+      original.more = page.more;
+      t.bufferedChars =
+        (t.bufferedChars || 0) + JSON.stringify(page.rows).length;
+      t.selection = undefined;
+      if (advance && !t.filter) t.page = (t.page || 1) + 1;
+    } catch (e) {
+      message.error(String(e));
+    } finally {
+      if (t.running === id) t.running = undefined;
+    }
+  }
   function run(selection?: string) {
-    if (tab.value?.view === "query") return load(tab.value, selection);
+    const t = tab.value;
+    if (t?.view !== "query") return;
+    if (!catalogs[t.id]) {
+      const c = resolve(t.id);
+      if (!c || busy(c.id)) return;
+      const text = t.text;
+      return connect(c).then(() => {
+        if (tab.value === t && t.text === text && catalogs[t.id])
+          return load(t, selection);
+      });
+    }
+    return load(t, selection);
   }
   function activateTab(key: string) {
     const next = tabs.value.find((t) => t.key === key);
@@ -327,8 +489,109 @@ export const useWorkspace = defineStore("workspace", () => {
     t.sorts = [];
     t.filter = "";
   }
+  type WritePlan = {
+    verb: string;
+    table: string;
+    rows: number;
+    ddl: boolean;
+    token: string;
+  };
+  const approval = ref<{ tab: Tab; plan?: WritePlan }>();
+  const supportedSql = computed(
+    () =>
+      tab.value?.view === "query" &&
+      ["mysql", "postgres"].includes(typeOf(current.value)),
+  );
+  async function transaction(
+    action: "begin" | "commit" | "rollback" | "preview" | "discard" | "apply",
+    sql = "",
+    password = "",
+  ) {
+    if (
+      approval.value &&
+      !(["discard", "apply", "commit"] as string[]).includes(action)
+    )
+      return;
+    const t = approval.value?.tab ?? tab.value;
+    if (!t || t.running || t.streaming) return;
+    releaseCursor(t);
+    t.submitting =
+      action === "apply" ||
+      action === "commit" ||
+      action === "rollback" ||
+      action === "discard";
+    t.running = crypto.randomUUID();
+    t.error = "";
+    try {
+      const reply = await api<WritePlan & { written: number }>("sql_session", {
+        request: {
+          tab: t.key,
+          id: t.id,
+          action,
+          sql,
+          password,
+          manual: !!t.manual,
+          requestId: t.running,
+          token: approval.value?.plan?.token || "",
+        },
+      });
+      if (action === "preview") {
+        if (tabs.value.includes(t) && !approval.value) {
+          activateTab(t.key);
+          approval.value = { tab: t, plan: reply };
+        } else {
+          void api("sql_session", {
+            request: {
+              tab: t.key,
+              id: t.id,
+              action: t.manual ? "discard" : "rollback",
+              manual: !!t.manual,
+            },
+          }).catch(() => {});
+          message.warning("另一个预览尚未结束或原标签已关闭，本次未执行");
+        }
+        return;
+      }
+      if (action === "begin") {
+        if (!tabs.value.includes(t)) {
+          await api("sql_session", {
+            request: { tab: t.key, id: t.id, action: "rollback" },
+          });
+          return;
+        }
+        t.manual = true;
+      }
+      if (action === "commit" || action === "rollback") t.manual = false;
+      if (action === "apply") {
+        message.success(
+          (t.manual ? "待提交" : "已执行") + " · " + reply.written + " 行",
+        );
+        t.outdated = true;
+      } else if (action !== "discard")
+        message.success(
+          { begin: "手动事务已开启", commit: "已提交", rollback: "已回滚" }[
+            action
+          ],
+        );
+      if (action === "commit" || (action === "apply" && !t.manual))
+        invalidate(t.id);
+    } catch (e) {
+      t.error = String(e) + (t.manual ? "。手动事务已结束，请核对状态" : "");
+      t.manual = false;
+      message.error(t.error);
+    } finally {
+      t.running = undefined;
+      t.submitting = false;
+      if (action !== "preview" && approval.value?.tab === t)
+        approval.value = undefined;
+    }
+  }
+  function requestCommit() {
+    if (tab.value?.manual) approval.value = { tab: tab.value };
+  }
   function runGroup(sql: string[], args: unknown[]) {
     const t = tab.value;
+    if (t?.manual) return message.warning("请先结束当前事务再使用脚本");
     if (t?.view === "query" && t.id !== "demo")
       return load(t, sql.join(";\n"), false, { sql, args });
   }
@@ -344,7 +607,17 @@ export const useWorkspace = defineStore("workspace", () => {
     t.schemaDraft = undefined;
     const documentText = t.text;
     const text = structure ? t.object : (selection || t.text).trim();
-    if (!text || t.running) return;
+    if (!text || t.running || t.streaming) return;
+    releaseCursor(t);
+    if (
+      !script &&
+      t.view === "query" &&
+      supportedSql.value &&
+      /^(?:update|delete|insert|create|alter)\b/i.test(text)
+    ) {
+      if (!refreshing) await transaction("preview", text);
+      return;
+    }
     // Redis 查询只传 SCAN 模式。删除必须通过独立 IPC 并重新认证。
     const del = text.match(/^del[ \t]+([^\s;]+);?$/i);
     if (del && typeOf(current.value) === "redis") {
@@ -387,31 +660,55 @@ export const useWorkspace = defineStore("workspace", () => {
             })
           ).results.map(displayResult)
         : undefined;
+      const cursor =
+        !grouped &&
+        t.view === "query" &&
+        (t.manual ||
+          (catalogs[t.id]?.paging &&
+            resolve(t.id)?.profile.database &&
+            ["mysql", "postgres"].includes(kind)))
+          ? t.manual
+            ? t.key
+            : crypto.randomUUID()
+          : undefined;
       const output = grouped
         ? grouped[0]
-        : t.id === "demo"
-          ? await runDemo(text, ctrl.signal)
-          : await api<Result>("execute", {
-              requestId,
-              id: t.id,
-              action: structure
-                ? "describe"
-                : mongo(t)
-                  ? "mongo_page"
+        : cursor
+          ? await api<Result>("sql_session", {
+              request: {
+                action: t.manual ? "query" : "stream",
+                id: t.id,
+                tab: cursor,
+                sql: text,
+                manual: !!t.manual,
+                requestId,
+              },
+            })
+          : t.id === "demo"
+            ? await runDemo(text, ctrl.signal)
+            : await api<Result>("execute", {
+                requestId,
+                id: t.id,
+                action: structure
+                  ? "describe"
+                  : mongo(t)
+                    ? "mongo_page"
+                    : paging(t)
+                      ? "browse"
+                      : "query",
+                text: mongo(t)
+                  ? JSON.stringify({
+                      text,
+                      ...t.mongo,
+                      size: t.size || 50,
+                      skip: refreshing
+                        ? ((t.page || 1) - 1) * (t.size || 50)
+                        : 0,
+                    })
                   : paging(t)
-                    ? "browse"
-                    : "query",
-              text: mongo(t)
-                ? JSON.stringify({
-                    text,
-                    ...t.mongo,
-                    size: t.size || 50,
-                    skip: refreshing ? ((t.page || 1) - 1) * (t.size || 50) : 0,
-                  })
-                : paging(t)
-                  ? browseArgs(t)
-                  : text,
-            });
+                    ? browseArgs(t)
+                    : text,
+              });
       if (structure && (output.object !== t.object || !output.fields?.length))
         throw Error("未能读取当前表的结构");
       if (!refreshing) {
@@ -441,6 +738,8 @@ export const useWorkspace = defineStore("workspace", () => {
         };
       }
 
+      if (status[t.id] && !status[t.id].startsWith("上次"))
+        status[t.id] = "上次查询成功 · " + new Date().toLocaleTimeString();
       if (!refreshing || !t.executedDoc) t.executedDoc = documentText;
       t.outdated = false;
       t.executedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -449,15 +748,22 @@ export const useWorkspace = defineStore("workspace", () => {
       t.group = grouped;
       t.groupIndex = 0;
       t.result = grouped ? output : displayResult(output);
+      if (cursor) {
+        t.page = 1;
+        t.cursor = output.more ? cursor : undefined;
+        t.bufferedChars = JSON.stringify(output.rows).length;
+        if (!tabs.value.includes(t)) releaseCursor(t);
+      }
     } catch (e) {
       if (t.result) {
         t.outdated = true;
         if (t.loaded) Object.assign(t, t.loaded);
       }
       t.count = false;
-      t.error = String(e);
-      if (/连接中断|请求超时|访问权限|认证失败/.test(t.error))
-        status[t.id] = "连接待核实";
+      t.error = String(e) + (t.manual ? "。手动事务已结束，请核对状态" : "");
+      t.manual = false;
+      const reason = connectionFailure(t.error);
+      if (reason) status[t.id] = reason;
       if (tabs.value.includes(t) && t.error === "需要重新认证")
         login.value = connections.value.find((c) => c.id === t.id);
     } finally {
@@ -482,7 +788,7 @@ export const useWorkspace = defineStore("workspace", () => {
     }
   }
   function cancel(t = tab.value) {
-    if (!t?.running) return;
+    if (!t?.running || t.submitting) return;
     if (t.id === "demo") controllers.get(t.running)?.abort();
     else
       void api("cancel", { requestId: t.running }).catch((e) =>
@@ -517,6 +823,10 @@ export const useWorkspace = defineStore("workspace", () => {
     remove = false,
   ) {
     if (prompt.value) return;
+    if (
+      group.some((t) => t.manual || t.submitting || t === approval.value?.tab)
+    )
+      return message.warning("请先提交或回滚手动事务，并关闭 SQL 预览");
     const dirty = group.filter(dirtyTab).length;
     const running = group.filter((t) => t.running).length;
     if (!dirty && !running && !remove) {
@@ -531,7 +841,10 @@ export const useWorkspace = defineStore("workspace", () => {
     const before = tabs.value;
     const removed = new Set(group.map((t) => t.key));
     const remaining = before.filter((t) => !removed.has(t.key));
-    for (const t of group) cancel(t);
+    for (const t of group) {
+      cancel(t);
+      releaseCursor(t);
+    }
     if (remember) {
       // 只在内存保留文本，批量关闭时优先恢复用户正在查看的标签。
       const drafts = group.map((t) => ({
@@ -579,20 +892,30 @@ export const useWorkspace = defineStore("workspace", () => {
     activateTab(key);
     pane.value = "result";
   }
+  function connectionFailure(error: string) {
+    if (error.includes("需要重新认证")) return "需认证";
+    // 适配器可能只返回多个排查方向，不能由此推断为认证或权限失败。
+    if (error.includes("请求失败，请检查")) return "请求失败";
+    return error.match(
+      /连接中断|请求超时|认证失败|权限不足|无访问权限|连接失败/,
+    )?.[0];
+  }
   async function connect(c: Connection, open = false) {
     if (c.id === "demo" || busy(c.id)) return;
     loading.value.push(c.id);
     try {
-      catalogs[c.id] = await api<Catalog>("execute", {
+      const catalog = await api<Catalog>("execute", {
         requestId: crypto.randomUUID(),
         id: c.id,
         action: "catalog",
         text: "",
       });
+      if (!rememberScope(c.id)) return;
+      catalogs[c.id] = catalog;
       status[c.id] = "上次连接成功 · " + new Date().toLocaleTimeString();
       if (open) create(c.id);
     } catch (e) {
-      status[c.id] = String(e) === "需要重新认证" ? "需认证" : "连接失败";
+      status[c.id] = connectionFailure(String(e)) ?? "连接失败";
       if (String(e) === "需要重新认证") login.value = c;
       else message.error(String(e));
     } finally {
@@ -600,16 +923,28 @@ export const useWorkspace = defineStore("workspace", () => {
     }
   }
   function resetConnection(id: string, changed: boolean) {
-    delete status[id];
-    delete catalogs[id];
+    for (const key of Object.keys(status))
+      if (parentId(key) === id) delete status[key];
+    for (const key of Object.keys(catalogs))
+      if (parentId(key) === id) delete catalogs[key];
+    if (changed) clearScopes(id);
     if (changed) {
       history.value = history.value.filter((h) => h.id !== id);
       closed.value = closed.value.filter((t) => t.id !== id);
       invalidate(id);
     }
   }
+  function clearScopes(id: string) {
+    for (const key of scopedIds)
+      if (parentId(key) === id) scopedIds.delete(key);
+    closed.value = closed.value.filter((t) => parentId(t.id) !== id);
+    history.value = history.value.filter((t) => parentId(t.id) !== id);
+    if (parentId(lastId.value) === id) lastId.value = "demo";
+  }
   function disconnect(c: Connection, remove = false) {
-    const group = tabs.value.filter((t) => t.id === c.id);
+    if (loading.value.some((id) => parentId(id) === c.id))
+      return message.info("请等待目录加载完成");
+    const group = tabs.value.filter((t) => parentId(t.id) === c.id);
     review(
       group,
       () => void finishDisconnect(c, remove),
@@ -620,14 +955,12 @@ export const useWorkspace = defineStore("workspace", () => {
   async function finishDisconnect(c: Connection, remove: boolean) {
     try {
       await api("disconnect", { id: c.id, remove });
-      delete catalogs[c.id];
+      resetConnection(c.id, false);
       discard(
-        tabs.value.filter((t) => t.id === c.id),
+        tabs.value.filter((t) => parentId(t.id) === c.id),
         false,
       );
-      closed.value = closed.value.filter((t) => t.id !== c.id);
-      if (lastId.value === c.id) lastId.value = "demo";
-      history.value = history.value.filter((h) => h.id !== c.id);
+      clearScopes(c.id);
       if (remove) await inventory();
     } catch (e) {
       message.error(String(e));
@@ -687,6 +1020,14 @@ export const useWorkspace = defineStore("workspace", () => {
   }
   create("demo", examples[0].name, examples[0].sql);
   return {
+    approval,
+    transaction,
+    requestCommit,
+    supportedSql,
+    canLoad,
+    loadMore,
+    nextBatch,
+    releaseCursor,
     status,
     pickGroup,
     runGroup,
@@ -703,7 +1044,16 @@ export const useWorkspace = defineStore("workspace", () => {
     requestDelete,
     invalidate,
     resetConnection,
+    databases,
+    schemas,
+    queryTargets,
+    switchQuery,
+    busyFamily,
     saved,
+    roots,
+    resolve,
+    rememberScope,
+    connectionName,
     connections,
     drivers,
     catalogs,

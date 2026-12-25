@@ -1,4 +1,4 @@
-//! 连接密码和回收密钥共用系统凭据接口。只对确实不存在的条目触发重新认证。
+//! 仅在用户主动导入旧版凭据时访问系统存储。
 #[derive(Debug, PartialEq)]
 pub enum Error {
     Missing,
@@ -19,9 +19,11 @@ mod native {
             }
         })
     }
+    #[cfg(all(test, windows))]
     pub fn set_generic_password(service: &str, id: &str, bytes: &[u8]) -> Result<()> {
         passwords::set_generic_password(service, id, bytes).map_err(|_| Error::Access)
     }
+    #[cfg(all(test, windows))]
     pub fn delete_generic_password(service: &str, id: &str) -> Result<()> {
         passwords::delete_generic_password(service, id).map_err(|_| Error::Access)
     }
@@ -40,11 +42,13 @@ mod native {
             _ => Error::Access,
         })
     }
+    #[cfg(all(test, windows))]
     pub fn set_generic_password(service: &str, id: &str, bytes: &[u8]) -> Result<()> {
         entry(service, id)?
             .set_secret(bytes)
             .map_err(|_| Error::Access)
     }
+    #[cfg(all(test, windows))]
     pub fn delete_generic_password(service: &str, id: &str) -> Result<()> {
         entry(service, id)?
             .delete_credential()

@@ -16,6 +16,7 @@ async function start(page: Page, empty = false) {
       host: "demo.invalid",
       port: 22,
       user: "demo",
+      ssh: { mode: "password", fingerprint: "SHA256:demo", remember: true },
       env: "dev",
     }));
     const links: string[][] = [];
@@ -129,6 +130,8 @@ test("没有正式项目，数据库加号直接开连接，建项目后保留�
     "保留",
   );
   await input.fill("首个项目");
+  await page.getByLabel("项目密码", { exact: true }).fill("fixture-project");
+  await page.getByLabel("确认项目密码").fill("fixture-project");
   await input.press("Enter");
   await expect(page.locator(".project-field")).toContainText("首个项目");
   await expect(page.getByLabel("连接名称")).toHaveValue("新缓存");
@@ -139,7 +142,7 @@ test("没有正式项目，数据库加号直接开连接，建项目后保留�
     path: ".test-results/new-connection.png",
     animations: "disabled",
   });
-  await page.getByText("保存并连接", { exact: true }).click();
+  await page.getByText("创建并连接", { exact: true }).click();
   await expect(page.getByLabel("当前项目")).toHaveValue("created");
   await expect(page.locator(".tree")).toContainText("新缓存");
   await expect(page.locator(".tree")).not.toContainText("旧缓存");
@@ -168,6 +171,8 @@ test("复制演示项目旧连接默认沿用当前项目，行内新建保留�
   await expect(save).toBeEnabled();
   await field.locator("button").click();
   await page.getByLabel("项目名称").fill("新缓存组");
+  await page.getByLabel("项目密码", { exact: true }).fill("fixture-project");
+  await page.getByLabel("确认项目密码").fill("fixture-project");
   await page.getByLabel("项目名称").press("Enter");
   await expect(field).toContainText("新缓存组");
   await expect(page.getByLabel("连接名称")).toHaveValue("旧缓存 副本");
@@ -316,4 +321,23 @@ test("没有自建项目时，演示项目可测试并保存数据库、SSH 和�
   await expect(
     page.getByLabel("当前项目").locator("option:checked"),
   ).toHaveText("演示项目");
+});
+
+test("数据库 SSH 隧道只显示同项目同环境的主机", async ({ page }) => {
+  await start(page);
+  await page.getByLabel("当前项目").selectOption("alpha");
+  await add(page, "数据库连接");
+  const select = page
+    .locator(".fields .field-wide")
+    .filter({ hasText: "连接方式" })
+    .locator(".ant-select");
+  await select.click();
+  const popup = page.locator(".ant-select-dropdown:visible");
+  await expect(popup).toContainText("甲平台主机");
+  await expect(popup).not.toContainText("乙平台主机");
+  await popup.getByText(/甲平台主机/).click();
+  await expect(page.locator(".fields")).toContainText("从 SSH 主机");
+  await page.locator(".project-field .ant-select").click();
+  await popup.getByText("乙平台", { exact: true }).click();
+  await expect(select).toContainText("原 SSH 主机不可用");
 });

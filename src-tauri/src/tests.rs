@@ -3,21 +3,25 @@ use std::env;
 fn profile(kind: &str, port: u16) -> Profile {
     Profile {
         bastion: None,
+        tunnel: None,
         name: kind.into(),
         kind: kind.into(),
         env: "dev".into(),
         host: "127.0.0.1".into(),
         port,
         database: "test".into(),
+        schema: String::new(),
         username: String::new(),
         server: String::new(),
         tls: false,
         driver_id: String::new(),
     }
 }
-fn service() -> Service {
+pub(crate) fn service() -> Service {
     let db = Repository(env::temp_dir().join(format!("datahub-{}.sqlite", uuid::Uuid::new_v4())));
     Service {
+        links: Default::default(),
+        pool: Default::default(),
         db,
         credentials: Default::default(),
         drivers: Default::default(),
@@ -204,7 +208,7 @@ async fn redis_recycle_cycle() {
         .lock()
         .unwrap()
         .insert(id.clone(), pass.clone());
-    let mut conn = adapters::redis_connection(&p, &pass).await.unwrap();
+    let (mut conn, _lease) = adapters::redis_connection(&svc, &p, &pass).await.unwrap();
     let key = format!("datahub:test:{}", uuid::Uuid::new_v4());
     let list = format!("datahub:list:{}", uuid::Uuid::new_v4());
     redis::cmd("EVAL").arg("if redis.call('EXISTS',KEYS[1])==1 then return 0 end for i=1,31 do redis.call('RPUSH',KEYS[1],tostring(i)) end return redis.call('EXPIRE',KEYS[1],120)").arg(1).arg(&list).query_async::<i32>(&mut conn).await.unwrap();

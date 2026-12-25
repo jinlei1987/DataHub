@@ -1,6 +1,6 @@
 [package]
 name = "datahub"
-version = "0.8.0-beta.1"
+version = "0.8.0"
 edition = "2021"
 
 [build-dependencies]
@@ -14,15 +14,23 @@ tokio = { version = "1", features = ["process", "rt-multi-thread", "time", "io-u
 redis = { version = "0.32", features = ["tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 mongodb = "3"
 futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+flate2 = "1.1.11"
 url = "2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = {version = "1", features = ["v4"] }
 rfd = "0.15"
 ring = "0.17"
+zeroize = "1.9.2"
 portable-pty = "0.9.0"
 russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "key-encryption", "kex-ecdh"] }
 russh-sftp = "=4.0.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+tempfile = "=3.27.0"
+tar = { version = "0.4.47", default-features = false }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

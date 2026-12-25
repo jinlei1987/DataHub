@@ -5,6 +5,9 @@
 """只监听本机随机端口，提供隔离的 SSH、SFTP 和凭据往返测试。"""
 
 import asyncio
+import zipfile
+import tarfile
+import io
 import os
 from pathlib import Path
 import secrets
@@ -26,12 +29,25 @@ async def handle(process: asyncssh.SSHServerProcess) -> None:
 async def run(folder: Path) -> int:
     remote = folder / "remote"
     remote.mkdir()
+    with zipfile.ZipFile(remote / "plain.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("folder/test.txt", "hello")
+    with zipfile.ZipFile(remote / "escape.zip", "w") as z:
+        z.writestr("../bad", "invalid")
+    with tarfile.open(remote / "plain.tgz", "w:gz") as t:
+        item = tarfile.TarInfo("folder/test.txt")
+        item.size = 5
+        t.addfile(item, io.BytesIO(b"hello"))
     key = asyncssh.generate_private_key("ssh-ed25519")
     client = asyncssh.generate_private_key("ssh-ed25519")
     password = secrets.token_hex(24)
     client.write_private_key(folder / "client", passphrase=password)
 
     class Fixture(asyncssh.SSHServer):
+        def connection_requested(
+            self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
+        ) -> bool:
+            return dest_host == "127.0.0.1" and dest_port > 1024
+
         def begin_auth(self, username: str) -> bool:
             return True
 

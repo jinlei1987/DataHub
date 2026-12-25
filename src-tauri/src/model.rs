@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<crate::ops::tunnel::Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bastion: Option<crate::bastion::Binding>,
     pub name: String,
     pub kind: String,
@@ -11,6 +13,8 @@ pub struct Profile {
     pub port: u16,
     pub username: String,
     pub database: String,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub schema: String,
     pub server: String,
     pub tls: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -33,6 +37,16 @@ impl Profile {
             b.validate(&self.kind)?;
             if self.host != crate::bastion::LOOPBACK || self.port != 0 {
                 return Err("堡垒机端口由客户端自动识别".into());
+            }
+        }
+        if self.tunnel.is_some() {
+            if self.bastion.is_some() {
+                return Err("不能同时使用堡垒机和 SSH 隧道".into());
+            }
+            if self.tls && self.host != "127.0.0.1" {
+                return Err(
+                    "SSH 隧道无法按原主机名验证 TLS 证书，请使用直连或已支持的堡垒机".into(),
+                );
             }
         }
         let valid = |s: &str| s.len() <= 128 && !s.chars().any(char::is_control);

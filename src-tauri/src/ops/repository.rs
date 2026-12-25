@@ -1,3 +1,5 @@
+use crate::project_keys as keys;
+pub(crate) mod releases;
 use super::{Asset, Result};
 use crate::repository::Repository;
 use rusqlite::{params, Connection, Row};
@@ -38,11 +40,22 @@ pub(crate) fn link(db: &Connection, connection: &str, project: &str) -> Result<(
     Ok(())
 }
 impl Repository {
+    pub fn owner(&self, id: &str) -> Result<String> {
+        self.open()?.query_row("SELECT COALESCE((SELECT project_id FROM dh_ops_link WHERE connection_id=?1 AND deleted=0),'')",[id],|r|r.get(0)).map_err(|_|FAILURE.into())
+    }
     pub fn require_project(&self, project: &str) -> Result<()> {
+        self.require_existing(project)?;
+        if keys::managed(self) {
+            keys::guard(project)?;
+        }
+        Ok(())
+    }
+    pub fn require_existing(&self, project: &str) -> Result<()> {
         require_project(&self.open()?, project).map(|_| ())
     }
     pub fn init_ops(&self) -> Result<()> {
-        self.open()?.execute_batch("
+        let db = self.open()?;
+        db.execute_batch("
         CREATE TABLE IF NOT EXISTS dh_ops_project(
             id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -55,7 +68,9 @@ impl Repository {
         CREATE TABLE IF NOT EXISTS dh_ops_link(
             connection_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            deleted INTEGER DEFAULT 0,user_deleted INTEGER DEFAULT 0);").map_err(|_|FAILURE.into())
+            deleted INTEGER DEFAULT 0,user_deleted INTEGER DEFAULT 0);").map_err(|_|FAILURE)?;
+        db.execute_batch(releases::SCHEMA)
+            .map_err(|_| FAILURE.into())
     }
     pub fn ops_inventory(&self) -> Result<Value> {
         let db = self.open()?;
@@ -99,13 +114,37 @@ impl Repository {
         Ok(())
     }
     pub(super) fn link_database(&self, connection: &str, project: &str) -> Result<()> {
-        self.get(connection)?;
-        link(&self.open()?, connection, project)
+        if let Some(t) = self.get(connection)?.0.tunnel {
+            t.check_project(project)?;
+        }
+        self.require_project(project)?;
+        let mut db = self.open()?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| FAILURE)?;
+        let before = self.owner(connection)?;
+        let after = require_project(&tx, project)?;
+        if before != after {
+            if keys::managed(self) && self.has_copies(connection)? {
+                return Err("请先处理该连接的回收副本".into());
+            }
+            if self.get(connection)?.1 {
+                let pass = zeroize::Zeroizing::new(self.secret(connection)?);
+                let store = "dev.datahub.desktop";
+                keys::put(&tx, after, store, connection, pass.as_bytes())?;
+                keys::remove(&tx, &before, store, connection)?;
+            }
+        }
+        link(&tx, connection, project)?;
+        tx.commit().map_err(|_| FAILURE.into())
     }
     pub(super) fn asset(&self, id: &str, kind: &str) -> Result<Asset> {
         let a=self.open()?.query_row("SELECT profile,key_ref FROM dh_ops_asset WHERE id=?1 AND deleted=0 AND user_deleted=0",[id],row).map_err(|_|"资源已失效")?;
         if a.kind != kind || a.id != id {
             return Err("资源类型错误".into());
+        }
+        if keys::managed(self) {
+            keys::guard(&a.project)?;
         }
         a.check()?;
         Ok(a)
@@ -120,8 +159,19 @@ impl Repository {
         }
         Ok(Some(host))
     }
+    #[cfg(test)]
     pub(super) fn store_asset(&self, a: &mut Asset, old: Option<&Asset>) -> Result<()> {
-        let db = self.open()?;
+        self.store_asset_secret(a, old, "", None)
+    }
+    pub(super) fn store_asset_secret(
+        &self,
+        a: &mut Asset,
+        old: Option<&Asset>,
+        store: &str,
+        secret: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.open()?;
+        let db = conn.transaction().map_err(|_| FAILURE)?;
         // 模型的全局归属独立于内置项目。原有资源编辑时沿用已存归属。
         if a.kind == "model" && a.project == DEMO_PROJECT_ID {
             return Err("模型不能关联演示项目".into());
@@ -145,6 +195,14 @@ impl Repository {
         if saved.ok() != Some(1) {
             return Err("资源保存冲突，请刷新后重试".into());
         }
+        if let Some(value) = secret {
+            keys::put(&db, &a.project, store, &a.key_ref, value.as_bytes())?;
+        }
+        if let Some(prev) = old.filter(|prev| !prev.key_ref.is_empty() && prev.key_ref != a.key_ref)
+        {
+            keys::remove(&db, &prev.project, store, &prev.key_ref)?;
+        }
+        db.commit().map_err(|_| FAILURE)?;
         Ok(())
     }
 }

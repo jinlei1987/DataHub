@@ -27,8 +27,8 @@ pub async fn jdbc_payload(
 ) -> Result<Value> {
     let _lease = svc.drivers.access.read().await;
     let driver = svc.resolve_driver(p)?;
-    let mut target = p.clone();
-    target.port = p.resolved_port().await?;
+    let (mut target, _tunnel) = svc.route(p).await?;
+    target.port = target.resolved_port().await?;
     target.bastion = None;
     payload["profile"] = json!(target);
     payload["password"] = json!(password);
@@ -39,7 +39,7 @@ pub async fn jdbc_payload(
     bridge(&svc.root, Some(&driver.file), payload).await
 }
 
-pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<Value> {
+pub(crate) fn java(dir: &Path, file: Option<&Path>, class: &str) -> Result<Command> {
     let classpath = std::env::join_paths(
         std::iter::once(dir.join("lib").join("*")).chain(file.map(Path::to_path_buf)),
     )
@@ -51,7 +51,7 @@ pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<V
         );
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let mut proc = command
+    command
         .args([
             "-Xmx192m",
             "-Djava.awt.headless=true",
@@ -59,14 +59,19 @@ pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<V
             "-cp",
         ])
         .arg(classpath)
-        .arg("dev.datahub.jdbc.Bridge")
+        .arg(class)
         .env_remove("JAVA_TOOL_OPTIONS")
         .env_remove("_JAVA_OPTIONS")
         .env_remove("JDK_JAVA_OPTIONS")
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<Value> {
+    let mut proc = java(dir, file, "dev.datahub.jdbc.Bridge")?
         .spawn()
         .map_err(|_| "未能启动内置 Java 服务")?;
     let mut input = proc.stdin.take().ok_or("JDBC 服务不可用")?;
@@ -86,8 +91,14 @@ pub async fn bridge(dir: &Path, file: Option<&Path>, payload: Value) -> Result<V
     Ok(value)
 }
 
-pub async fn redis_request(p: &Profile, password: &str, action: &str, text: &str) -> Result<Value> {
-    let mut conn = redis_connection(p, password).await?;
+pub async fn redis_request(
+    svc: &crate::service::Service,
+    p: &Profile,
+    password: &str,
+    action: &str,
+    text: &str,
+) -> Result<Value> {
+    let (mut conn, _lease) = redis_connection(svc, p, password).await?;
     let fail = "Redis 操作失败，请检查命令权限";
     if action == "test" {
         redis::cmd("PING")
@@ -242,9 +253,14 @@ pub async fn mongo_request(p: &Profile, password: &str, action: &str, text: &str
 }
 
 pub async fn redis_connection(
+    svc: &crate::service::Service,
     p: &Profile,
     password: &str,
-) -> Result<redis::aio::MultiplexedConnection> {
+) -> Result<(
+    redis::aio::MultiplexedConnection,
+    Option<crate::ops::tunnel::Lease>,
+)> {
+    let (p, lease) = svc.route(p).await?;
     let mut url = url::Url::parse(&format!(
         "{}://{}:{}/{}",
         if p.tls { "rediss" } else { "redis" },
@@ -264,7 +280,7 @@ pub async fn redis_connection(
         .get_multiplexed_async_connection()
         .await
         .map_err(|_| "Redis 连接失败，请检查地址、数据库和认证信息")?;
-    Ok(conn)
+    Ok((conn, lease))
 }
 
 fn safe_filter(value: &mongodb::bson::Bson) -> bool {

@@ -7,6 +7,7 @@ import {
 } from "ant-design-vue";
 import { useWorkspace } from "../stores/workspace";
 import { api, names, targetLabel } from "../api/client";
+import TableImport from "./table-import.vue";
 import { parseTsv } from "../api/sql";
 import { mask } from "../api/privacy";
 import { copyText } from "../api/clipboard";
@@ -31,12 +32,12 @@ const draft = ref<Entry[]>([]),
   deleting = ref(false),
   sheet = ref<HTMLElement>();
 const fields = computed(() => r.value?.fields ?? []);
-function allowed(row: Entry, j: number) {
+function allowed(row: Entry, j: number, insert = adding.value) {
   const f = fields.value[j];
   return (
     !!f &&
-    (adding.value || !row.original[j]?.includes("****")) &&
-    (adding.value
+    (insert || !row.original[j]?.includes("****")) &&
+    (insert
       ? (r.value?.insertable?.includes(f.name) ?? !f.generated) &&
         !/password|passwd|passphrase|api_?key|private_?key|secret|token|credential|密码|密钥|口令|身份证|手机号/i.test(
           f.name,
@@ -75,6 +76,8 @@ function show(
     ws.tab.object !== r.value?.object
   )
     return;
+  pendingRows.value = [];
+  totalImport.value = 0;
   if (selected.length > 100 && mode !== "edit") {
     message.warning("单次最多 100 行");
     return;
@@ -172,7 +175,7 @@ function paste(e: ClipboardEvent, i: number, j: number) {
     return;
   }
   const rows = draft.value.slice();
-  if (adding.value && i + values.length <= 100)
+  if (adding.value && !totalImport.value && i + values.length <= 100)
     while (rows.length < i + values.length) rows.push(blank());
   for (const [y, row] of values.entries())
     for (const [x, value] of row.entries()) {
@@ -213,11 +216,13 @@ function release() {
     void api("edit_discard", { token: token.value }).catch(() => {});
   preview.value = token.value = password.value = "";
 }
-watch(open, (v) => (ws.pendingModal = v));
+
 // 草稿只属于打开时的标签和结果集，重新加载后不能复用之前的行号。
 watch([() => ws.tab, r], () => {
   if (!open.value) return;
   release();
+  pendingRows.value = [];
+  totalImport.value = 0;
   open.value = false;
   draft.value = [];
   message.warning("表数据已切换，请重新选择记录");
@@ -276,14 +281,25 @@ async function copyInsert() {
     problem.value = String(e);
   }
 }
+const pendingRows = ref<Map<string, string | null>[][]>([]);
+const completed = ref(0),
+  totalImport = ref(0);
 function close() {
   if (busy.value) return;
   if (preview.value) {
     release();
     return;
   }
+  const partial = totalImport.value && completed.value;
+  pendingRows.value = [];
+  totalImport.value = 0;
   open.value = false;
   draft.value = [];
+  if (partial && ws.tab) {
+    ws.invalidate(ws.tab.id, ws.tab.object);
+    void ws.refresh();
+    message.info("已提交 " + partial + " 行，剩余批次已取消");
+  }
 }
 async function submit() {
   const tab = ws.tab;
@@ -333,6 +349,19 @@ async function submit() {
     await api("edit_apply", { token: token.value, password: password.value });
     token.value = "";
     release();
+    if (
+      adding.value &&
+      pendingRows.value.length &&
+      ws.tab === tab &&
+      open.value
+    ) {
+      completed.value += draft.value.length;
+      populate(pendingRows.value.shift()!);
+      message.success("上一批已提交，继续核对下一批");
+      return;
+    }
+    pendingRows.value = [];
+    totalImport.value = 0;
     open.value = false;
     draft.value = [];
     ws.invalidate(tab.id, tab.object);
@@ -352,9 +381,61 @@ async function submit() {
     busy.value = false;
   }
 }
-defineExpose({ show });
+const importing = ref(false);
+watch(
+  [open, importing],
+  ([editing, reading]) => (ws.pendingModal = editing || reading),
+);
+const destinations = computed(() => {
+  const row = blank();
+  return fields.value.filter((_, j) => allowed(row, j, true));
+});
+function importRows(rows: Map<string, string | null>[]) {
+  importing.value = false;
+  show("new");
+  if (!open.value) return;
+  pendingRows.value = [];
+  completed.value = 0;
+  totalImport.value = rows.length;
+  let batch: typeof rows = [],
+    bytes = 0;
+  for (const row of rows) {
+    const n =
+      new TextEncoder().encode(JSON.stringify(Object.fromEntries(row))).length +
+      32;
+    if (batch.length && (batch.length === 100 || bytes + n > 950000)) {
+      pendingRows.value.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(row);
+    bytes += n;
+  }
+  pendingRows.value.push(batch);
+  populate(pendingRows.value.shift()!);
+}
+function populate(rows: Map<string, string | null>[]) {
+  draft.value = rows.map((values) => {
+    const row = blank();
+    fields.value.forEach((f, j) => {
+      if (allowed(row, j) && values.has(f.name))
+        setCell(row, j, values.get(f.name)!);
+    });
+    row.original = [...row.values];
+    return row;
+  });
+}
+watch([() => ws.tab, r], () => (importing.value = false));
+defineExpose({ show, importFile: () => (importing.value = true) });
 </script>
 <template>
+  <TableImport
+    v-if="importing"
+    :fields="destinations"
+    :target="ws.connectionName(ws.tab!.id) + ' / ' + ws.tab?.object"
+    @close="importing = false"
+    @accept="importRows"
+  />
   <a-modal
     :open="open"
     :width="960"
@@ -393,6 +474,11 @@ defineExpose({ show });
       {{ mask(targetLabel(ws.current.profile)) }} /
       {{ mask(ws.current.profile.database) }}
     </p>
+    <p v-if="totalImport">
+      已提交 {{ completed }} / {{ totalImport }} 行 · 剩余
+      {{ pendingRows.length + 1 }}
+      批。各批独立提交，数据库主键冲突会回滚当前批，取消不撤销已提交批次。
+    </p>
     <p v-if="deleting" class="failure">
       将从原表删除 {{ draft.length }} 行。提交前加密备份，7
       天内可从回收站恢复。主键冲突时不覆盖。
@@ -404,6 +490,7 @@ defineExpose({ show });
       </p>
       <div v-if="!preview" class="draft-tools">
         <button
+          v-if="!totalImport"
           :disabled="busy || draft.length >= 100"
           @click="draft.push(blank())"
         >
@@ -457,17 +544,18 @@ defineExpose({ show });
                 @click="
                   draft.length > 1 ? draft.splice(i, 1) : (draft[0] = blank())
                 "
-                v-if="adding"
+                v-if="adding && !totalImport"
               >
                 {{ draft.length > 1 ? "移除" : "清空" }}第 {{ i + 1 }} 行
               </button>
               <button
                 :disabled="busy"
                 @click="row.values = [...row.original]"
-                v-else
+                v-else-if="!adding"
               >
                 撤销此行
               </button>
+              <span v-else>第 {{ completed + i + 1 }} 行</span>
             </td>
             <td
               v-for="(f, j) in fields"

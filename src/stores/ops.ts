@@ -1,3 +1,4 @@
+import { parentId } from "../api/database-scope";
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { Modal, message } from "ant-design-vue";
@@ -40,6 +41,8 @@ interface ResourceTab {
   ordinal: number;
   autoConnect: boolean;
   paneHosts?: string[];
+  layout?: "columns" | "rows" | "grid";
+  dirs?: string[];
   focusId?: string;
 }
 export interface Inventory {
@@ -80,7 +83,7 @@ export const useOps = defineStore("ops", () => {
     ...state.value.projects,
   ]);
   const links = computed(() => new Map(state.value.links));
-  const owner = (id: string) => links.value.get(id) ?? "";
+  const owner = (id: string) => links.value.get(parentId(id)) ?? "";
   const project = ref(""),
     page = ref(""),
     opened = ref<ResourceTab[]>([]);
@@ -235,6 +238,22 @@ export const useOps = defineStore("ops", () => {
     page.value = "";
     project.value = owner(id);
   }
+  function dockerFor(host: Asset) {
+    if (host.kind !== "ssh") return;
+    const found = state.value.assets.find(
+      (a) =>
+        a.kind === "docker" &&
+        a.via === host.id &&
+        a.project === host.project &&
+        a.env === host.env,
+    );
+    if (found) return open(found);
+    edit("docker", undefined, host.env);
+    if (editing.value) {
+      editing.value.via = host.id;
+      editing.value.name = host.name + " · Docker";
+    }
+  }
   function edit(kind: Kind, a?: Asset, env = "dev") {
     if (
       a &&
@@ -312,6 +331,7 @@ export const useOps = defineStore("ops", () => {
     open,
     activate,
     openTerminal,
+    dockerFor,
     syncPanes,
     consumeConnect,
     tabName,

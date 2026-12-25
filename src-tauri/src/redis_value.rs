@@ -125,7 +125,7 @@ pub async fn redis_detail(
     let (p, saved) = service.db.get(&id)?;
     check_target(&p, &name)?;
     let pass = service.session_secret(&id, saved)?;
-    let mut conn = redis_connection(&p, &pass).await?;
+    let (mut conn, _lease) = redis_connection(&service, &p, &pass).await?;
     let (kind, size, expiry, ttl, bytes) = read(&mut conn, &name).await?;
     let text = String::from_utf8(bytes)
         .ok()
@@ -190,7 +190,7 @@ impl Service {
         {
             return Err("敏感内容、长度或过期参数不支持".into());
         }
-        let mut conn = self.verified(&p, password).await?;
+        let (mut conn, _lease) = self.verified(&p, password).await?;
         let (kind, _, expires, ttl, old) = read(&mut conn, &c.name).await?;
         if kind != "string" || old != c.before.as_bytes() || expires != c.expires || ttl == 0 {
             return Err("原键已变化".into());
@@ -245,7 +245,8 @@ impl Service {
     pub async fn restore_string(&self, id: &str, item: &str, snap: Snapshot) -> Result<()> {
         let (p, saved) = self.db.get(id)?;
         check_target(&p, &snap.name)?;
-        let mut conn = redis_connection(&p, &self.session_secret(id, saved)?).await?;
+        let (mut conn, _lease) =
+            redis_connection(self, &p, &self.session_secret(id, saved)?).await?;
         let meta = snap.edit.ok_or("副本缺失")?;
         let old = meta["after"].as_str().ok_or("副本缺失")?;
         self.db.read_copy(item)?;

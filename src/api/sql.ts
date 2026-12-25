@@ -34,8 +34,9 @@ export function resultCell(
 }
 
 // 与复制选区的 TSV 引号、双引号及换行规则一致。先完整解析，再修改草稿。
-export function parseTsv(input: string) {
-  if (input.length > 1_000_000) throw Error("粘贴内容过大");
+export function parseTsv(input: string, comma = false) {
+  if (input.length > (comma ? 16_000_000 : 1_000_000))
+    throw Error("粘贴内容过大");
   const result: string[][] = [[]];
   let value = "",
     quoted = false,
@@ -52,18 +53,26 @@ export function parseTsv(input: string) {
         closed = true;
       } else if (i === text.length) throw Error("引号未闭合");
       else value += c;
-    } else if (i === text.length || c === "\t" || c === "\n" || c === "\r") {
+    } else if (
+      i === text.length ||
+      c === (comma ? "," : "\t") ||
+      c === "\n" ||
+      c === "\r"
+    ) {
       result.at(-1)!.push(value);
       value = "";
       closed = false;
       if (c === "\r" && text[i + 1] === "\n") i++;
       if (c === "\r" || c === "\n") result.push([]);
-      if (result.length > 100 || result.at(-1)!.length > 100)
-        throw Error("单次最多粘贴 100 格");
+      if (result.length > (comma ? 10001 : 100) || result.at(-1)!.length > 100)
+        throw Error(
+          comma ? "最多导入 10000 行、100 列" : "单次最多粘贴 100 格",
+        );
     } else if (closed) throw Error("粘贴格式无效");
     else if (c === '"' && !value) quoted = true;
     else value += c;
   }
+  if (comma) return result;
   if (
     result.some((r) => r.length !== result[0].length) ||
     result.length * result[0].length > 100

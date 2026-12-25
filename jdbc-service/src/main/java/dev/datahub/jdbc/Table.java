@@ -11,7 +11,12 @@ record Table(String schema, String name, boolean mysql) {
         String[] parts = value.split("\\.", -1);
         if (parts.length > 2 || (mysql && parts.length != 1))
             throw new IllegalArgumentException("请从列表选择有效的表");
-        var schema = mysql ? target.database() : parts.length == 2 ? parts[0] : "public";
+        var schema =
+                mysql
+                        ? target.database()
+                        : parts.length == 2
+                                ? parts[0]
+                                : target.schema().isEmpty() ? "public" : target.schema();
         var name = parts[parts.length - 1];
         identifier(schema);
         identifier(name);

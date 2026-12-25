@@ -413,7 +413,9 @@ async function submit() {
           <div v-if="!viaBastion || form.via" class="ops-note">
             {{
               form.via
-                ? "远端需要 Docker CLI、已核对的主机指纹和免交互 SSH 密钥认证。"
+                ? hub.assets.find((a) => a.id === form.via)?.ssh
+                  ? "优先复用该主机已验证的 SSH 连接。远端需安装 Docker CLI 并允许此账号访问引擎。"
+                  : "系统 SSH 需已核对指纹和免交互密钥认证。远端需安装 Docker CLI。"
                 : "使用本机 Docker CLI 和本地引擎。也可先添加同项目、同环境的 SSH 主机。"
             }}
           </div>
@@ -478,7 +480,7 @@ async function submit() {
               :placeholder="
                 form.hasKey
                   ? '地址不变时留空沿用原密钥'
-                  : '可选，保存至' + credentialStore
+                  : '可选，使用项目密码加密'
               "
           /></label>
           <a-checkbox

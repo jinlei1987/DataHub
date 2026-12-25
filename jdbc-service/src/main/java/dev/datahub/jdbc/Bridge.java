@@ -62,6 +62,8 @@ public final class Bridge {
                 case "edit_preview", "edit_apply", "edit_restore" ->
                         TableEdit.execute(conn, target, request);
                 case "test" -> Map.of("version", conn.getMetaData().getDatabaseProductVersion());
+                case "diagnostic", "estimate" ->
+                        Diagnostics.read(conn, target, action, request.path("text").asText());
                 case "catalog" -> Queries.catalog(conn, target);
                 case "describe" ->
                         ColumnInfo.structure(conn, target, request.path("text").asText());

@@ -28,9 +28,14 @@ export function displayResult(result: Result): Result {
         secret.test(result.originals?.[i] ?? "")
       )
         return "******";
-      if (/^[\[{]/.test(v) && secret.test(v)) {
+      if (
+        /^[\[{]/.test(v.trimStart()) &&
+        (secret.test(v) || v.includes("\\u"))
+      ) {
         try {
-          return mask(JSON.stringify(redact(JSON.parse(v))));
+          const parsed = JSON.parse(v);
+          const safe = JSON.stringify(redact(parsed));
+          return mask(safe === JSON.stringify(parsed) ? v : safe);
         } catch {
           return "******";
         }

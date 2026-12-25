@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import {
+  ScrollText,
+  Settings2,
   Columns2,
   Rows2,
   Grid2X2,
@@ -9,6 +11,7 @@ import {
   Minus,
   Plus,
   FolderOpen,
+  ArrowLeftRight,
   Activity,
   TerminalSquare,
 } from "lucide-vue-next";
@@ -16,6 +19,12 @@ import { mask } from "../../api/privacy";
 import { names } from "../../api/client";
 import { useOps, type Asset } from "../../stores/ops";
 import SshFiles from "./SshFiles.vue";
+import SshFileEditor, { type RemoteDocument } from "./ssh-file-editor.vue";
+import TransferCenter from "./ssh-transfer-center.vue";
+import { useTransfers, activeJob } from "../../stores/ssh-transfers";
+import SshLogs from "./ssh-logs.vue";
+import HostServices from "./host-services.vue";
+import HostProcesses from "./host-processes.vue";
 import SshMonitor from "./SshMonitor.vue";
 import SshCommands from "./SshCommands.vue";
 import TerminalPane from "./TerminalPane.vue";
@@ -31,10 +40,21 @@ const font = ref(
   Math.min(24, Math.max(10, Number(localStorage.getItem("ssh-font")) || 14)),
 );
 watch(font, (n) => localStorage.setItem("ssh-font", String(n)));
-const panes = ref([{ number: 1, session: "", host: props.asset.id }]),
-  active = ref(1),
-  layout = ref<"columns" | "rows" | "grid">("columns"),
+const savedTab = hub.opened.find((t) => t.key === props.tabKey);
+const panes = ref(
+    (savedTab?.paneHosts || [props.asset.id]).map((host, i) => ({
+      number: i + 1,
+      session: "",
+      host,
+      dir: savedTab?.dirs?.[i] || "",
+    })),
+  ),
+  active = ref(
+    panes.value.find((p) => p.host === savedTab?.focusId)?.number || 1,
+  ),
+  layout = ref<"columns" | "rows" | "grid">(savedTab?.layout || "columns"),
   tool = ref("");
+const directories = ref<Record<number, string>>({});
 const targets = new Map<number, InstanceType<typeof TerminalPane>>();
 const hosts = computed(() =>
   hub.state.assets.filter(
@@ -48,6 +68,19 @@ const current = computed(() =>
 const focused = computed(() => hostsById.value.get(current.value.host));
 const visible = computed(() => hub.page === props.tabKey);
 const session = computed(() => current.value.session);
+const queue = useTransfers();
+const logs = ref<InstanceType<typeof SshLogs>>();
+const files = ref<InstanceType<typeof SshFiles>>();
+const document = ref<RemoteDocument>();
+const openedFiles = ref("");
+const pending = computed(
+  () =>
+    queue.jobs.filter((j) => j.host === focused.value?.id && activeJob(j))
+      .length,
+);
+watch([tool, session], ([key, id]) => {
+  if (key === "files") openedFiles.value = id;
+});
 watch(session, (value) => {
   if (!value) tool.value = "";
 });
@@ -75,7 +108,16 @@ const layouts = [
   ["rows", "上下分屏", Rows2],
   ["grid", "四分屏", Grid2X2],
 ] as const;
-let nextNumber = 1;
+watch(
+  () => [layout.value, ...panes.value.map((p) => p.dir)],
+  () => {
+    if (savedTab) {
+      savedTab.layout = layout.value;
+      savedTab.dirs = panes.value.map((p) => p.dir);
+    }
+  },
+);
+let nextNumber = panes.value.length;
 function divide(mode: typeof layout.value) {
   layout.value = mode;
   const count = mode === "grid" ? 4 : 2;
@@ -84,7 +126,7 @@ function divide(mode: typeof layout.value) {
   if (panes.value.length < count) {
     const first = nextNumber + 1;
     while (panes.value.length < count)
-      panes.value.push({ number: ++nextNumber, session: "", host });
+      panes.value.push({ number: ++nextNumber, session: "", host, dir: "" });
     active.value = first;
   }
 }
@@ -97,6 +139,9 @@ function remove(n: number) {
 }
 const tools = [
   ["files", "文件管理", FolderOpen],
+  ["transfers", "传输任务", ArrowLeftRight],
+  ["logs", "实时日志", ScrollText],
+  ["services", "服务与端口", Settings2],
   ["metrics", "主机监控", Activity],
   ["commands", "快捷命令", TerminalSquare],
 ] as const;
@@ -162,10 +207,17 @@ const tools = [
         :number="pane.number"
         :split="panes.length > 1"
         :font="font"
-        @host="pane.host = $event"
+        @host="
+          pane.host = $event;
+          pane.dir = '';
+        "
         @focus="active = pane.number"
         @remove="remove(pane.number)"
-        @connected="pane.session = $event"
+        @connected="
+          pane.session = $event;
+          delete directories[pane.number];
+        "
+        @cwd="directories[pane.number] = $event"
         @started="emit('started')"
       />
       <button v-else @click="remove(pane.number)">
@@ -182,7 +234,10 @@ const tools = [
       :class="{ chosen: tool === key }"
       @click="tool = tool === key ? '' : key"
     >
-      <component :is="icon" />{{ title }}
+      <component :is="icon" />{{ title
+      }}<span v-if="key === 'transfers' && pending" class="job-count">{{
+        pending
+      }}</span>
     </button>
     <span class="spacer" /><small>{{
       !focused?.ssh
@@ -190,21 +245,78 @@ const tools = [
         : "终端命令直接执行，无法撤销"
     }}</small>
   </div>
-  <div v-if="tool && session && focused" class="ssh-tray" :key="session">
+  <SshFileEditor
+    v-if="document"
+    :doc="document"
+    :connected="panes.some((p) => p.session === document?.session)"
+    @close="document = undefined"
+    @saved="
+      document = undefined;
+      files?.refresh();
+    "
+  />
+  <div v-if="session && focused" v-show="tool" class="ssh-tray" :key="session">
     <SshFiles
-      v-if="tool === 'files'"
+      v-if="openedFiles === session"
+      v-show="tool === 'files'"
+      ref="files"
+      :session="session"
+      :host="focused.id"
+      :target="hub.describe(focused)"
+      :cwd="directories[active] || current.dir || undefined"
+      @visited="current.dir = $event"
+      @directory="targets.get(active)?.changeDirectory($event)"
+      @edit="document = $event"
+      @follow="
+        (path) => {
+          tool = 'logs';
+          logs?.add(path);
+        }
+      "
+      @queued="tool = 'transfers'"
+    />
+    <SshLogs
+      ref="logs"
+      v-show="tool === 'logs'"
+      :visible="visible && tool === 'logs'"
+      :session="session"
+    />
+    <HostServices
+      v-if="tool === 'services'"
       :session="session"
       :target="hub.describe(focused)"
     />
+    <TransferCenter
+      v-if="tool === 'transfers'"
+      :session="session"
+      :host="focused.id"
+      :target="hub.describe(focused)"
+    />
+    <HostProcesses
+      v-if="tool === 'processes'"
+      :session="session"
+      :target="hub.describe(focused)"
+      @back="tool = 'metrics'"
+    />
     <SshMonitor
+      @manage="tool = 'processes'"
       v-else-if="tool === 'metrics'"
       :session="session"
       :visible="visible"
     />
-    <SshCommands v-else :asset="focused" :session="session" />
+    <SshCommands
+      v-else-if="tool === 'commands'"
+      :asset="focused"
+      :session="session"
+    />
   </div>
 </template>
 <style scoped>
+.job-count {
+  color: var(--accent);
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
 .ssh-tray {
   flex: 0 0 42%;
   min-height: 0;
@@ -240,6 +352,8 @@ const tools = [
   flex: none;
 }
 .ssh-tools {
+  overflow-x: auto;
+  white-space: nowrap;
   border-top: 1px solid var(--line);
   padding-block: var(--sm);
 }

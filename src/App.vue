@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SqlTransaction from "./modules/sql-transaction.vue";
+import DatabaseDiagnostics from "./modules/database-diagnostics.vue";
 import { shortcut, windows } from "./api/client";
 import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import {
@@ -38,6 +40,7 @@ import {
   Select as ASelect,
 } from "ant-design-vue";
 import zhCN from "ant-design-vue/es/locale/zh_CN";
+import { useWorkspaceSnapshot } from "./stores/workspace-snapshot";
 import { useWorkspace } from "./stores/workspace";
 import { message } from "ant-design-vue";
 import { api, desktop, titleOf, typeOf, names } from "./api/client";
@@ -56,6 +59,7 @@ import icon from "../src-tauri/icons/opshub.svg";
 import { useOps } from "./stores/ops";
 import { mask } from "./api/privacy";
 import OpsPanel from "./modules/ops/OpsPanel.vue";
+import ProjectAccess from "./modules/ops/ProjectAccess.vue";
 import OpsForms from "./modules/ops/OpsForms.vue";
 import "./styles/ops.css";
 const hub = useOps();
@@ -119,6 +123,8 @@ function drag(event: PointerEvent, orientation: string) {
 function openQuery() {
   ws.newQuery();
 }
+const { remember: rememberWorkspace, start: startWorkspace } =
+  useWorkspaceSnapshot();
 const historyText = ref(""),
   historyStatus = ref("all");
 const historyRows = computed(() =>
@@ -126,7 +132,7 @@ const historyRows = computed(() =>
     (h) =>
       (historyStatus.value === "all" ||
         h.ok === (historyStatus.value === "ok")) &&
-      [h.text, ws.connections.find((c) => c.id === h.id)?.profile.name, h.time]
+      [h.text, ws.connectionName(h.id), h.time]
         .join(" ")
         .toLowerCase()
         .includes(historyText.value.toLowerCase()),
@@ -135,7 +141,7 @@ const historyRows = computed(() =>
 const dirty = computed(
   () =>
     !!hub.live.length ||
-    ws.tabs.some((t) => ws.dirtyTab(t) || !!t.running) ||
+    ws.tabs.some((t) => ws.dirtyTab(t) || t.manual || !!t.running) ||
     ws.pendingModal,
 );
 if (desktop)
@@ -206,8 +212,37 @@ watch(
   () => hub.project,
   (p) => localStorage.setItem("ops-project", p),
 );
+const macWindow = desktop && !windows;
+const fullscreen = ref(false);
+let fullscreenTimer: number | undefined;
+let fullscreenRevision = 0;
+async function readFullscreen(revision: number, recheck = false) {
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const active = await getCurrentWindow().isFullscreen();
+    if (revision !== fullscreenRevision) return;
+    fullscreen.value = active;
+    // macOS 退出全屏时可能先发 resize，动画结束后才清除全屏标记。
+    if (active && recheck) {
+      fullscreenTimer = window.setTimeout(() => readFullscreen(revision), 800);
+    }
+  } catch {
+    // 无法读取原生状态时给窗口按钮留出空间。
+    if (revision === fullscreenRevision) fullscreen.value = false;
+  }
+}
+function syncFullscreen() {
+  window.clearTimeout(fullscreenTimer);
+  const revision = ++fullscreenRevision;
+  fullscreenTimer = window.setTimeout(() => readFullscreen(revision, true), 80);
+}
 let unlisten: (() => void) | undefined;
 onMounted(async () => {
+  if (macWindow) {
+    void readFullscreen(++fullscreenRevision);
+    window.addEventListener("resize", syncFullscreen);
+    window.addEventListener("focus", syncFullscreen);
+  }
   const previous = localStorage.getItem("ops-project");
   void ws.inventory().then(() => {
     if (
@@ -217,6 +252,7 @@ onMounted(async () => {
       !hub.project
     )
       hub.overview(previous);
+    void startWorkspace();
   });
   ws.run();
   window.addEventListener("keydown", keydown, true);
@@ -233,6 +269,10 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
+  fullscreenRevision++;
+  window.clearTimeout(fullscreenTimer);
+  window.removeEventListener("resize", syncFullscreen);
+  window.removeEventListener("focus", syncFullscreen);
   unlisten?.();
   window.removeEventListener("keydown", keydown, true);
 });
@@ -247,7 +287,7 @@ onBeforeUnmount(() => {
   >
     <div
       class="shell"
-      :class="{ native: desktop && !windows }"
+      :class="{ native: macWindow, fullscreen }"
       :style="{ '--side': width + 'px', '--split': ratio + '%' }"
     >
       <header class="top" data-tauri-drag-region>
@@ -315,6 +355,10 @@ onBeforeUnmount(() => {
             <button @click="transfer?.show()">
               <ArrowRightLeft />数据传输
             </button>
+            <DatabaseDiagnostics
+              v-if="desktop && ['mysql', 'postgres'].includes(engine)"
+              :statement="() => editor?.statement() || ''"
+            />
             <span class="spacer" /><button @click="bin?.show()">
               <Trash2 />回收站
             </button>
@@ -368,7 +412,7 @@ onBeforeUnmount(() => {
                 <button
                   title="停止查询"
                   @click="ws.cancel()"
-                  :disabled="!ws.tab.running"
+                  :disabled="!ws.tab.running || ws.tab.submitting"
                 >
                   <Square fill="currentColor" />
                 </button>
@@ -401,7 +445,7 @@ onBeforeUnmount(() => {
                 >
                   当前语句</button
                 ><ScriptRunner
-                  v-if="ws.catalogs[ws.tab.id]?.paging"
+                  v-if="ws.catalogs[ws.tab.id]?.paging && !ws.tab.manual"
                   :key="ws.active"
                 /><span class="spacer" />
                 <span class="muted" v-if="!sql">{{
@@ -416,28 +460,30 @@ onBeforeUnmount(() => {
                   :bordered="false"
                   :dropdown-match-select-width="false"
                   title="在目标连接新建副本，不自动执行"
-                  @change="
-                    (id) => ws.create(String(id), undefined, ws.tab?.text)
-                  "
+                  @change="(id) => ws.switchQuery(String(id), ws.tab?.text)"
                   :options="
-                    ws.connections
-                      .filter((c) => ws.catalogs[c.id])
-                      .map((c) => ({
-                        value: c.id,
-                        label:
-                          c.profile.name +
-                          ' / ' +
-                          (c.profile.database || titleOf(c)) +
-                          (c.id === 'demo'
-                            ? ''
-                            : ' · ' +
-                              c.profile.username +
-                              ' · ' +
-                              names[c.profile.env]),
-                      }))
+                    ws.queryTargets.map((c) => ({
+                      value: c.id,
+                      label:
+                        c.profile.name +
+                        ' / ' +
+                        ([
+                          c.profile.database,
+                          c.profile.schema || ws.catalogs[c.id]?.schema,
+                        ]
+                          .filter(Boolean)
+                          .join(' / ') || titleOf(c)) +
+                        (c.id === 'demo'
+                          ? ''
+                          : ' · ' +
+                            c.profile.username +
+                            ' · ' +
+                            names[c.profile.env]),
+                    }))
                   "
                 />
-                <span class="read"
+                <SqlTransaction v-if="ws.supportedSql" />
+                <span v-else class="read"
                   ><ShieldCheck />{{
                     engine === "redis"
                       ? "删除保护"
@@ -495,7 +541,11 @@ onBeforeUnmount(() => {
           >
           <div class="spacer" />
           <template v-if="ws.tab && ws.tab.view !== 'query'">
-            <span>{{ ws.current.profile.database }}</span>
+            <span>{{
+              [ws.current.profile.database, ws.current.profile.schema]
+                .filter(Boolean)
+                .join(" / ")
+            }}</span>
             <span class="rule" />
             <span>{{
               ws.tab.view === "design"
@@ -545,6 +595,7 @@ onBeforeUnmount(() => {
         <span class="rule" /><span title="OpsHub 版本">v{{ version }}</span>
       </footer>
     </div>
+    <ProjectAccess />
     <OpsForms />
     <a-drawer
       title="执行历史"
@@ -552,6 +603,10 @@ onBeforeUnmount(() => {
       @close="historyOpen = false"
       width="420"
       ><p class="muted">仅保留当前会话最近 50 条，点击可在新标签页打开。</p>
+      <label v-if="desktop"
+        ><input v-model="rememberWorkspace" type="checkbox" />
+        本机加密保存查询草稿和 SSH 布局，重启恢复</label
+      >
       <QueryArchive v-if="desktop" @close="historyOpen = false" />
       <div class="history-tools">
         <input
@@ -575,8 +630,8 @@ onBeforeUnmount(() => {
         "
       >
         <span :class="h.ok ? 'success' : 'failure'"
-          >{{ ws.connections.find((c) => c.id === h.id)?.profile.name }} ·
-          {{ h.time }} · {{ h.ms }} ms <ArrowUpRight
+          >{{ ws.connectionName(h.id) }} · {{ h.time }} · {{ h.ms }} ms
+          <ArrowUpRight
         /></span>
         <code>{{ h.text }}</code>
       </button>

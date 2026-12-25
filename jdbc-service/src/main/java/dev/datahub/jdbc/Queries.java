@@ -82,36 +82,92 @@ final class Queries {
                 /* 旧驱动仅支持全量枚举 */
             }
         }
+        boolean mysql = target.kind().equals("mysql");
+        boolean postgres = target.kind().equals("postgres");
+        String database = Objects.toString(conn.getCatalog(), "");
+        var result = new HashMap<String, Object>();
+        if (mysql || postgres) {
+            result.put("database", database);
+            result.put(
+                    "databases",
+                    namespaces(
+                            conn,
+                            mysql
+                                    ? "SHOW DATABASES"
+                                    : "SELECT datname FROM pg_catalog.pg_database WHERE"
+                                          + " datallowconn AND NOT datistemplate AND"
+                                          + " pg_catalog.has_database_privilege(oid,'CONNECT')"
+                                          + " ORDER BY datname",
+                            database));
+            if (postgres) {
+                result.put("schema", Objects.toString(schema, ""));
+                result.put(
+                        "schemas",
+                        namespaces(
+                                conn,
+                                "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname !~"
+                                    + " '^pg_' AND nspname<>'information_schema' AND"
+                                    + " pg_catalog.has_schema_privilege(oid,'USAGE') ORDER BY"
+                                    + " nspname",
+                                schema));
+            }
+        }
         var names = new ArrayList<String>();
         var views = new ArrayList<String>();
         var otherObjects = new ArrayList<String>();
-        try (var tables =
-                meta.getTables(conn.getCatalog(), schema, "%", new String[] {"TABLE", "VIEW"})) {
-            while (tables.next() && names.size() < 20000) {
-                String name = tables.getString("TABLE_NAME");
-                String owner = tables.getString("TABLE_SCHEM");
-                if (owner != null && !owner.isBlank() && !target.kind().equals("mysql"))
-                    name = owner + "." + name;
-                names.add(name);
-                String type = tables.getString("TABLE_TYPE");
-                if ("VIEW".equalsIgnoreCase(type)) views.add(name);
-                else if (!"TABLE".equalsIgnoreCase(type) && !"BASE TABLE".equalsIgnoreCase(type))
-                    otherObjects.add(name);
+        // PostgreSQL 的 schemaPattern 将下划线视作通配符，转义并复核每个返回的命名空间。
+        String pattern =
+                postgres && schema != null
+                        ? schema.replace("_", "\\_").replace("%", "\\%")
+                        : schema;
+        if (!(mysql && database.isBlank()) && !(postgres && schema == null))
+            try (var tables =
+                    meta.getTables(
+                            conn.getCatalog(), pattern, "%", new String[] {"TABLE", "VIEW"})) {
+                while (tables.next() && names.size() < 20000) {
+                    String name = tables.getString("TABLE_NAME");
+                    String owner = tables.getString("TABLE_SCHEM");
+                    if (postgres && !Objects.equals(schema, owner)) continue;
+                    if (mysql && !database.equals(tables.getString("TABLE_CAT"))) continue;
+                    if (owner != null && !owner.isBlank() && !target.kind().equals("mysql"))
+                        name = owner + "." + name;
+                    names.add(name);
+                    String type = tables.getString("TABLE_TYPE");
+                    if ("VIEW".equalsIgnoreCase(type)) views.add(name);
+                    else if (!"TABLE".equalsIgnoreCase(type)
+                            && !"BASE TABLE".equalsIgnoreCase(type)) otherObjects.add(name);
+                }
             }
+        result.putAll(
+                Map.of(
+                        "objects",
+                        names,
+                        "views",
+                        views,
+                        "otherObjects",
+                        otherObjects,
+                        "paging",
+                        Set.of("mysql", "postgres").contains(target.kind()),
+                        "truncated",
+                        names.size() == 20000,
+                        "version",
+                        meta.getDatabaseProductVersion()));
+        return result;
+    }
+
+    private static List<String> namespaces(Connection conn, String sql, String current) {
+        var names = new LinkedHashSet<String>();
+        if (current != null && !current.isBlank()) names.add(current);
+        try (var st = conn.createStatement()) {
+            st.setQueryTimeout(6);
+            try (var rs = st.executeQuery(sql)) {
+                while (rs.next()) names.add(rs.getString(1));
+            }
+        } catch (SQLException unavailable) {
+            // 部分代理只授权当前库，保留该连接原有功能。
+            return current == null || current.isBlank() ? List.of() : List.of(current);
         }
-        return Map.of(
-                "objects",
-                names,
-                "views",
-                views,
-                "otherObjects",
-                otherObjects,
-                "paging",
-                Set.of("mysql", "postgres").contains(target.kind()),
-                "truncated",
-                names.size() == 20000,
-                "version",
-                meta.getDatabaseProductVersion());
+        return List.copyOf(names);
     }
 
     static String checkedSelect(String sql) {
@@ -157,6 +213,12 @@ final class Queries {
 
     static Map<String, Object> read(Connection conn, Target target, String query, ResultSet rs)
             throws SQLException {
+        return page(conn, target, query, rs, false);
+    }
+
+    // 上一批为判断 more 已经移动到下一行。继续读取时不要再次跳行。
+    static Map<String, Object> page(Connection conn, Target target, String query, ResultSet rs,
+            boolean positioned) throws SQLException {
         var meta = rs.getMetaData();
         var columns = new ArrayList<String>();
         var rows = new ArrayList<List<String>>();
@@ -165,7 +227,8 @@ final class Queries {
         for (int i = 1; i <= count; i++) columns.add(meta.getColumnLabel(i));
         int total = 0;
         boolean more = false;
-        while (rs.next()) {
+        while (positioned || rs.next()) {
+            positioned = false;
             if (rows.size() == MAX_ROWS) {
                 more = true;
                 break;
@@ -186,7 +249,7 @@ final class Queries {
         out.put("columns", columns);
         out.put("rows", rows);
         out.put("more", more);
-        ColumnInfo.attach(conn, target, query, meta, out, rows);
+        if (query != null) ColumnInfo.attach(conn, target, query, meta, out, rows);
         return out;
     }
 }

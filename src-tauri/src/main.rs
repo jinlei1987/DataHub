@@ -1,16 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod adapters;
+mod backup;
 mod bastion;
 mod bin_store;
 mod credentials;
+mod csv_stream;
 mod drivers;
 mod edit;
 mod model;
 mod ops;
+mod project_keys;
 mod recycle;
 mod redis_value;
 mod repository;
+mod scope;
 mod service;
+mod sql_session;
 #[cfg(target_os = "macos")]
 mod tab_menu;
 mod transfer;
@@ -30,15 +35,24 @@ fn inventory(service: State<Service>) -> Result<Value, String> {
         .filter(|k| service.root.join("drivers").join(k).is_dir())
         .chain(["redis", "mongo"])
         .collect();
-    Ok(json!({"profiles":service.db.list()?,"drivers":drivers,"ops":service.db.ops_inventory()?}))
+    Ok(
+        json!({"unlocked":project_keys::unlocked()?,"profiles":service.db.list()?,"drivers":drivers,"ops":service.db.ops_inventory()?}),
+    )
 }
 #[tauri::command]
 async fn test_connection(
+    project: Option<String>,
     id: Option<String>,
     profile: Profile,
     password: String,
     service: State<'_, Service>,
 ) -> Result<Value, String> {
+    if let Some(p) = &project {
+        project_keys::guard(p)?;
+    }
+    if let Some(t) = &profile.tunnel {
+        t.check_project(project.as_deref().ok_or("请选择项目")?)?;
+    }
     let password = match id {
         Some(id) => service.edit_secret(&id, &profile, &password)?,
         None => password,
@@ -69,6 +83,9 @@ async fn save_connection(
     service: State<'_, Service>,
 ) -> Result<String, String> {
     service.db.require_project(&project)?;
+    if let Some(t) = &profile.tunnel {
+        t.check_project(&project)?;
+    }
     service.run(&profile, &password, "test", "").await?;
     let _lease = service.drivers.access.read().await;
     if JDBC.contains(&profile.kind.as_str()) {
@@ -123,7 +140,10 @@ fn disconnect(id: String, remove: bool, service: State<Service>) -> Result<(), S
         *plan = None;
     }
     let mut edit = service.bin.edit.lock().unwrap();
-    if edit.as_ref().is_some_and(|p| p.id == id) {
+    if edit
+        .as_ref()
+        .is_some_and(|plan| crate::scope::root(&plan.id) == id)
+    {
         *edit = None;
     }
     if remove && service.db.has_copies(&id)? {
@@ -153,6 +173,8 @@ async fn execute(
                 | "script"
                 | "browse"
                 | "metadata"
+                | "diagnostic"
+                | "estimate"
                 | "mongo_page"
                 | "mongo_indexes"
         )
@@ -168,13 +190,15 @@ fn cancel(request_id: String, service: State<Service>) {
     }
 }
 #[tauri::command]
-async fn export_csv(content: String) -> Result<bool, String> {
+async fn export_csv(content: String, log: Option<bool>) -> Result<bool, String> {
     if content.len() > 12_000_000 {
         return Err("文件超出预览导出上限".into());
     }
+    let log = log.unwrap_or(false);
+    let ext = if log { "log" } else { "csv" };
     let Some(file) = rfd::AsyncFileDialog::new()
-        .add_filter("CSV", &["csv"])
-        .set_file_name("datahub.csv")
+        .add_filter(ext, &[ext])
+        .set_file_name(if log { "opshub.log" } else { "datahub.csv" })
         .save_file()
         .await
     else {
@@ -183,9 +207,20 @@ async fn export_csv(content: String) -> Result<bool, String> {
     if !file
         .path()
         .extension()
-        .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+        .is_some_and(|s| s.eq_ignore_ascii_case(ext))
     {
-        return Err("请使用 CSV 文件名".into());
+        return Err(format!("请使用 .{ext} 文件名"));
+    }
+    if log {
+        use tokio::io::AsyncWriteExt;
+        let mut out = tokio::fs::File::create_new(file.path())
+            .await
+            .map_err(|_| "请选择未占用的文件名")?;
+        out.write_all(content.as_bytes())
+            .await
+            .map_err(|_| "无法写入日志")?;
+        out.flush().await.map_err(|_| "无法保存日志")?;
+        return Ok(true);
     }
     file.write(content.as_bytes())
         .await
@@ -335,15 +370,23 @@ fn main() {
                 .try_lock()
                 .map_err(|_| std::io::Error::other("工作区已被使用，请先退出另一实例"))?;
             app.manage(lease);
+            app.manage(backup::Jobs::default());
+            app.manage(csv_stream::Exports::default());
+            app.manage(sql_session::Pool::default());
             let _ = bastion::DIRECTORY.set(dir.clone());
             let db = Repository(dir.join("workspace.sqlite"));
             db.init()?;
             db.init_ops().map_err(std::io::Error::other)?;
+            project_keys::init(&db).map_err(std::io::Error::other)?;
             app.manage(ops::Sessions::default());
             app.manage(ops::managed::Links::default());
+            app.manage(ops::files::transfer::Jobs::default());
+            app.manage(ops::engine::Pool::default());
             app.manage(ops::managed::Tested::default());
             db.init_bin().map_err(std::io::Error::other)?;
             app.manage(Service {
+                links: app.state::<ops::managed::Links>().inner().clone(),
+                pool: app.state::<ops::engine::Pool>().inner().clone(),
                 transfer: Default::default(),
                 credentials: Default::default(),
                 drivers: Default::default(),
@@ -357,6 +400,8 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    handle.state::<csv_stream::Exports>().expire();
+                    handle.state::<sql_session::Pool>().expire();
                     let state = handle.state::<Service>();
                     if let Ok(mut plan) = state.transfer.try_lock() {
                         if plan.as_ref().is_some_and(transfer::Plan::expired) {
@@ -383,13 +428,20 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bastion::bastion_sessions,
             ops::project_save,
+            project_keys::project_access,
+            project_keys::project_status,
+            project_keys::project_lock,
             ops::project_link,
             ops::asset_save,
             ops::model_request,
-            ops::docker_request,
+            ops::containers::docker_request,
+            ops::containers::docker_terminal,
             ops::managed::ssh_test,
             ops::files::ssh_files,
+            ops::files::transfer::ssh_transfer,
+            ops::files::transfer::ssh_transfer_control,
             ops::tools::ssh_monitor,
+            ops::host::ssh_host,
             ops::tools::ssh_batch,
             ops::tools::ssh_book,
             ops::managed::ssh_connect,
@@ -420,8 +472,13 @@ fn main() {
             workspace::workspace_dirty,
             workspace::sql_file,
             workspace::query_archive,
+            workspace::workspace_snapshot,
             export_csv,
+            csv_stream::csv_stream,
             inventory,
+            backup::database_backup,
+            sql_session::sql_session,
+            backup::cancel_database_backup,
             test_connection,
             save_connection,
             update_connection,

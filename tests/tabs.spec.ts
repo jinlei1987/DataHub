@@ -90,6 +90,7 @@ test("有运行中查询时只确认一次，取消保留任务，确认后停�
       isTauri: true,
       __TAURI_INTERNALS__: {
         invoke: async (cmd: string, args: any) => {
+          if (cmd === "workspace_snapshot") return null;
           if (cmd === "inventory")
             return { profiles: [profile], drivers: ["postgres"] };
           if (cmd === "execute" && args.action === "catalog")

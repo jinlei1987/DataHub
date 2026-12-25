@@ -109,9 +109,9 @@ test("刷新保留筛选，重新认证默认长期保存并允许取消", async
       }),
     )
     .toBe(12);
-  await page.getByText(/长期记住密码（macOS 钥匙串）/).click();
+  await page.getByText(/长期记住密码（项目密码加密）/).click();
   await expect(option).not.toBeChecked();
-  await page.getByText(/长期记住密码（macOS 钥匙串）/).click();
+  await page.getByText(/长期记住密码（项目密码加密）/).click();
   await expect(option).toBeChecked();
   await page.getByPlaceholder("连接密码").fill("test-only");
   await page.getByPlaceholder("连接密码").press("Enter");

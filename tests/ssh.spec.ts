@@ -84,7 +84,10 @@ test.beforeEach(async ({ page }) => {
               "mem 8388608 6291456",
               "disk 104857600 62914560",
               "net " + rx + " " + tx,
-              "24 3.1 1.2 worker",
+              "load 0.12 0.35 0.42",
+              "io vda 1024 1024",
+              "mount 1048576 524288 /data",
+              "24 3.1 1.2 S 8192 00:02 worker",
               ...Array.from(
                 { length: 20 },
                 (_, i) => 50 + i + " 1.4 0.6 service-" + i,
@@ -96,25 +99,122 @@ test.beforeEach(async ({ page }) => {
             return [{ id: "ssh-0", result: { code: 0, output: "执行成功" } }];
           }
           if (cmd === "ssh_book") return [1, 2, 3];
+          if (cmd === "ssh_transfer_control") {
+            actions.push(a.action);
+            if (a.action === "cancel")
+              (window as any).resolveJob?.({
+                bytes: 24,
+                completed: 0,
+                cancelled: true,
+              });
+            return;
+          }
+          if (cmd === "ssh_transfer") {
+            actions.push(a.request?.action ?? "retry");
+            if ((window as any).hold && a.request) {
+              if (a.request.name === "app.txt") throw new Error("模拟网络断开");
+              a.output.onmessage({
+                phase: "running",
+                current: "logs/worker.log",
+                bytes: 24,
+                total: 64,
+                count: 3,
+                completed: 1,
+              });
+              return new Promise((resolve) => {
+                (window as any).resolveJob = resolve;
+              });
+            }
+            return { bytes: 64, completed: 1, cancelled: false };
+          }
+          if (cmd === "ssh_host") {
+            actions.push("host:" + a.action + ":" + a.unit);
+            if (a.action === "journal")
+              return { output: "sample ready\npassword=must-hide" };
+            if (a.action === "processUnit")
+              return { name: "worker", service: "worker.service" };
+            if (a.action === "processes")
+              return {
+                rows: [
+                  {
+                    pid: 24,
+                    name: "worker",
+                    parent: 1,
+                    user: "demo",
+                    state: "S",
+                    threads: 2,
+                    cpu: 0.6,
+                    rss: 2048,
+                    started: 100,
+                    key: "24:100:60",
+                  },
+                ],
+              };
+            if (a.action === "processPorts") return ["tcp 127.0.0.1:9090"];
+            if (a.action === "services")
+              return {
+                output:
+                  "worker.service loaded active running Worker\n=files=\nworker.service enabled enabled",
+              };
+            if (a.action === "ports")
+              return {
+                output:
+                  'tcp LISTEN 0 256 127.0.0.1:9090 0.0.0.0:* users:(("worker",pid=24,fd=7))',
+              };
+            return { code: 0 };
+          }
           if (cmd === "ssh_files") {
+            if (a.request.action === "tail")
+              return {
+                lines: ["worker online", "ERROR sample", "token=must-hide"],
+              };
             const r = a.request;
             actions.push(r.action);
-            if (r.action === "choose")
+            if (r.action === "history")
+              return r.offset
+                ? { before: 0, lines: ["2026-01-01 09:00 old"] }
+                : {
+                    before: 34,
+                    lines: ["2026-01-01 09:05 recent", "secret=must-hide"],
+                  };
+            if (r.action === "search")
+              return {
+                hits: [{ remote: "/srv/etc", name: "app.txt", line: 2 }],
+                skipped: 0,
+              };
+            if (r.action === "list" && r.remote === "/srv/etc")
+              return {
+                path: r.remote,
+                rows: [
+                  {
+                    name: "app.txt.opshub-11111111-1111-1111-1111-111111111111.bak",
+                    size: 9,
+                  },
+                ],
+              };
+            if (r.action === "read" && r.name.endsWith(".bak"))
+              return { text: "old-version" };
+            if (r.action === "choose" || r.action === "local")
               return {
                 path: "",
                 root: "工作目录",
+                rootId: "mock-root",
                 rows: [{ name: "note.txt", dir: false, size: 64 }],
               };
             if (r.action === "list")
               return {
-                path: "/srv",
+                path: r.remote || "/srv",
                 rows: [
                   { name: "app.txt", dir: false, size: 600, mode: "644" },
                   { name: "logs", dir: true, mode: "755" },
                 ],
               };
             if (r.action === "read") return { text: "示例文本", version: "v1" };
-            if (r.action === "save") return { backup: "app.txt.bak" };
+            if (r.action === "save") {
+              if ((window as any).conflict)
+                throw new Error("远端内容已变化，请重新打开文件");
+              return { backup: "app.txt.bak" };
+            }
             return { bytes: 64 };
           }
           return 1;
@@ -203,8 +303,13 @@ test("文件双栏拖入后先确认、编辑备份、权限和主机监控", as
   expect(await calls(page)).not.toContain("upload");
   await page.locator(".ant-modal-confirm .ant-btn-primary").click();
   await expect.poll(() => calls(page)).toContain("upload");
+  await expect(page.locator(".transfer-center")).toContainText("已完成");
+  await page.getByText("文件管理", { exact: true }).click();
   await page.getByTitle("在线编辑").click();
-  await page.getByLabel("远端文件内容").fill("修改后");
+  await page.locator(".file-editor .view-lines").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("修改后");
+  await expect(page.getByText("未保存", { exact: true })).toBeVisible();
   await page.locator(".ant-modal-footer:visible .ant-btn-primary").click();
   await page.getByText("备份并保存").click();
   await expect.poll(() => calls(page)).toContain("save");
@@ -517,4 +622,217 @@ test("SSH 连接与重连动效随会话结束，减少动态效果时保留状�
   await expect(state.locator(".op-loader")).toHaveCSS("animation-name", "none");
   await activeTab(page).getByText("取消重连").click();
   await expect(state).toHaveText("已断开");
+});
+
+test("多选文件及目录，切换面板后暂停、继续、取消和单独重试", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).hold = true;
+  });
+  await page.getByText("文件管理", { exact: true }).click();
+  await page.getByText("选择文件夹").click();
+  const pane = page.locator(".file-pane").last();
+  await pane.getByLabel("全选远端").check();
+  await pane.locator(".bulk").click();
+  await expect(page.locator(".ant-modal-confirm")).toContainText("下载 2 项");
+  expect(await calls(page)).not.toContain("download");
+  await page.locator(".ant-modal-confirm .ant-btn-primary").click();
+  const center = page.locator(".transfer-center");
+  await expect(center).toContainText("37%");
+  await expect(center).toContainText("模拟网络断开");
+  await center.getByTitle("暂停传输").click();
+  await expect(center).toContainText("已暂停");
+  await page.getByText("文件管理", { exact: true }).click();
+  await page.getByRole("button", { name: /传输任务/ }).click();
+  await expect(center).toContainText("已暂停");
+  await center.getByTitle("继续传输").click();
+  await expect(center).toContainText("传输中");
+  await page.screenshot({
+    path: ".test-results/transfer-center.png",
+    animations: "disabled",
+  });
+  await center.getByTitle("重试传输").click();
+  await page
+    .locator(".ant-modal-confirm .ant-btn-primary:visible")
+    .last()
+    .click();
+  await expect(center).toContainText("已完成");
+  await center.getByTitle("取消传输").click();
+  await page
+    .locator(".ant-modal-confirm .ant-btn-primary:visible")
+    .last()
+    .click();
+  await expect(center).toContainText("已取消");
+  expect(await calls(page)).toEqual(
+    expect.arrayContaining(["pause", "resume", "retry", "cancel"]),
+  );
+  await center.getByText("清理已结束").click();
+  await expect(center).toContainText("尚无任务");
+});
+
+test("文件筛选、创建目录和改名确认", async ({ page }) => {
+  await open(page);
+  await page.getByText("文件管理", { exact: true }).click();
+  await page.getByLabel("筛选远端").fill("APP");
+  await expect(page.locator(".file-row")).toHaveCount(1);
+  await page.getByTitle("更多文件操作").click();
+  await page.getByText("重命名", { exact: true }).click();
+  await page.getByLabel("目标名称或目录").fill("app-new.txt");
+  expect(await calls(page)).not.toContain("rename");
+  await page.getByText("确认重命名").click();
+  await expect.poll(() => calls(page)).toContain("rename");
+  await page.getByTitle("新建目录").click();
+  await page.getByLabel("目标名称或目录").fill("configs");
+  await page.getByText("确认新建目录").click();
+  await expect.poll(() => calls(page)).toContain("mkdir");
+});
+
+test("编辑器对比与快捷保存，远端冲突和断线保留草稿", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).conflict = true;
+  });
+  await page.getByText("文件管理", { exact: true }).click();
+  await page.getByTitle("在线编辑").click();
+  await page.locator(".file-editor .view-lines").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("修改后的草稿");
+  await page.getByText("对比修改", { exact: true }).click();
+  await expect(page.locator(".file-editor .monaco-diff-editor")).toContainText(
+    "修改后的草稿",
+  );
+  await page.screenshot({
+    path: ".test-results/ssh-editor.png",
+    animations: "disabled",
+  });
+  await page.getByText("返回编辑", { exact: true }).click();
+  await page.locator(".file-editor .view-lines").click();
+  await page.keyboard.press("ControlOrMeta+s");
+  await page.getByText("备份并保存").click();
+  await expect(page.locator(".file-editor")).toContainText("远端内容已变化");
+  await page.evaluate(() =>
+    (window as any).live["ssh-0"].onmessage({ end: false }),
+  );
+  await expect(page.locator(".file-editor")).toContainText("原会话已断开");
+  await expect(page.locator(".file-editor .view-lines")).toContainText(
+    "修改后的草稿",
+  );
+  await expect(
+    page.locator(".ant-modal-footer .ant-btn-primary"),
+  ).toBeDisabled();
+  await page.locator(".ant-modal-close").click();
+  await page.getByText("放弃修改", { exact: true }).click();
+  await expect(page.locator(".file-editor")).toHaveCount(0);
+});
+
+test("日志按会话跟踪、主机明细与服务确认", async ({ page }) => {
+  await node(page).dblclick();
+  const tab = activeTab(page);
+  await tab.getByText("实时日志", { exact: true }).click();
+  const input = tab.getByPlaceholder("远端日志绝对路径");
+  for (const name of ["one", "two"]) {
+    await input.fill("/var/log/" + name + ".log");
+    await input.press("Enter");
+  }
+  await expect(tab.locator("pre")).toHaveCount(2);
+  await expect(tab.locator("pre").first()).toContainText("worker online");
+  await expect(tab).not.toContainText("must-hide");
+  await tab.getByPlaceholder("搜索日志").fill("online");
+  await expect(tab.locator("mark")).toHaveCount(2);
+  await tab.getByText("暂停", { exact: true }).click();
+  await tab.getByText("主机监控", { exact: true }).click();
+  await expect(tab.locator(".monitor")).toContainText("8 MiB");
+  await tab.getByText("磁盘 I/O").click();
+  await expect(tab.locator(".monitor")).toContainText("/data");
+  await tab.getByText("服务与端口").click();
+  await tab.getByText("重启", { exact: true }).click();
+  await page.locator(".ant-modal").getByRole("button").first().click();
+  expect(await calls(page)).not.toContain("host:restart:worker.service");
+  await tab.getByText("监听端口").click();
+  await expect(tab).toContainText("127.0.0.1:9090");
+});
+test("目录报告跟随、收藏、删除取消、进程详情与结束取消", async ({ page }) => {
+  await node(page).dblclick();
+  const tab = activeTab(page);
+  await tab.getByText("文件管理", { exact: true }).click();
+  await expect(tab.getByLabel("远端路径")).toHaveValue("/srv");
+  await page.evaluate(() =>
+    (window as any).live["ssh-0"].onmessage({
+      data: Array.from(
+        new TextEncoder().encode("\x1b]7;file://localhost/var/lib\x07"),
+      ),
+    }),
+  );
+  await expect(tab.getByLabel("远端路径")).toHaveValue("/var/lib");
+  await tab.getByTitle("目录收藏与联动").click();
+  await page.getByText("收藏当前目录").click();
+  await tab.getByTitle("目录收藏与联动").click();
+  await expect(page.getByText("★ /var/lib")).toBeVisible();
+  await page.getByText("★ /var/lib").click();
+  await tab.getByLabel("选择 app.txt").check();
+  await tab.getByText("删除", { exact: true }).click();
+  await expect(page.locator(".ant-modal")).toContainText("app.txt");
+  await page.locator(".ant-modal .ant-modal-close").click();
+  expect(await calls(page)).not.toContain("trash");
+  await tab.getByText("主机监控", { exact: true }).click();
+  await tab.getByText("进程管理", { exact: true }).click();
+  await tab.getByText("worker", { exact: true }).click();
+  await expect(tab.locator(".process-list footer")).toContainText("9090");
+  await tab.getByText("结束进程", { exact: true }).click();
+  await page.locator(".ant-modal-confirm button").first().click();
+  expect(await calls(page)).not.toContain("host:terminate:24:100:60");
+  await tab.getByText("实时日志", { exact: true }).click();
+  const path = tab.getByPlaceholder("远端日志绝对路径");
+  await path.fill("/var/log/test.log");
+  await path.press("Enter");
+  await tab.getByPlaceholder("搜索日志").fill("err.r");
+  await tab.getByText("正则", { exact: true }).click();
+  await expect(tab.locator(".logs .bad mark")).toHaveText("ERROR");
+  await tab.getByText("上下文 ±2").click();
+  await expect(tab.locator(".logs pre")).toContainText("online");
+});
+
+test("历史日志向前翻页并按时间筛选，端口定位服务日志", async ({ page }) => {
+  await open(page);
+  const tab = activeTab(page);
+  await tab.getByText("实时日志", { exact: true }).click();
+  const path = tab.getByPlaceholder("远端日志绝对路径");
+  await path.fill("/srv/worker.log.gz");
+  await path.press("Enter");
+  const log = page.locator("pre.archive");
+  await expect(log).toContainText("recent");
+  await expect(log).not.toContainText("must-hide");
+  await page.getByText("加载更早").click();
+  await expect(log).toContainText("old");
+  await page.getByLabel("日志开始时间").fill("2026-01-01T09:01");
+  await expect(log).not.toContainText("old");
+  await expect(log).toContainText("recent");
+  await page.locator(".ant-modal:visible .ant-modal-close").click();
+  await tab.getByText("主机监控", { exact: true }).click();
+  await tab.getByText("服务与端口").click();
+  await tab.getByText("监听端口").click();
+  await tab.getByText("进程与服务日志").click();
+  const journal = page.locator(".ant-modal:visible");
+  await expect(journal).toContainText("sample ready");
+  await expect(journal).not.toContainText("must-hide");
+  expect(await calls(page)).toContain("host:journal:worker.service");
+});
+
+test("递归搜索命中子目录，选择历史备份只打开差异", async ({ page }) => {
+  await open(page);
+  await page.getByText("文件管理", { exact: true }).click();
+  await page.getByTitle("递归搜索").click();
+  await page.locator(".ant-modal select").selectOption("content");
+  const field = page.getByPlaceholder("输入搜索词");
+  await field.fill("demo");
+  await field.press("Enter");
+  await page.getByText("/srv/etc/app.txt · 第 2 行").click();
+  await page.getByText("历史版本", { exact: true }).click();
+  await page.getByTitle(/app\.txt\.opshub-.*\.bak/).click();
+  await expect(page.locator(".file-editor .monaco-diff-editor")).toContainText(
+    "old-version",
+  );
+  expect(await calls(page)).not.toContain("restoreVersion");
 });

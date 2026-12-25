@@ -99,7 +99,7 @@ WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped ORDER BY
                     boolean editable =
                             !pk
                                     && !generated
-                                    && TYPES.contains(base)
+                                    && (TYPES.contains(base) || base.equals("json") || base.equals("jsonb"))
                                     && !PRIVATE.matcher(name).find()
                                     && !rs.getBoolean(7);
                     fields.add(

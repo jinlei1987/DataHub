@@ -1,8 +1,8 @@
-use super::{ssh, Asset, Result};
+use super::{
+    engine::{Engine, Output},
+    Result,
+};
 use serde_json::{json, Value};
-use std::{process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command};
-
 // 只请求展示所需的字段，环境变量、标签、启动参数和网络驱动选项均不离开 Docker CLI。
 const DETAILS: &str = concat!(
     r#"{"ports":{{json .NetworkSettings.Ports}},"bindings":{{json .HostConfig.PortBindings}},"#,
@@ -43,7 +43,7 @@ struct Details {
     networks: Vec<Network>,
 }
 
-fn details(text: &str) -> Result<Value> {
+pub(super) fn details(text: &str) -> Result<Value> {
     let data: Details =
         serde_json::from_str(text).map_err(|_| "容器详情格式无效，请检查 Docker 版本")?;
     let mut ports = Vec::new();
@@ -82,6 +82,20 @@ pub struct Operation<'a> {
     pub change: Option<&'static str>,
     action: &'a str,
 }
+impl<'a> Operation<'a> {
+    pub(super) fn since(&mut self, s: &'a str) -> Result<()> {
+        if !(20..=40).contains(&s.len())
+            || !s.ends_with('Z')
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b"-T:.Z".contains(&c))
+        {
+            return Err("日志游标无效".into());
+        }
+        self.args.splice(2..4, ["--since", s, "--tail", "2000"]);
+        Ok(())
+    }
+}
 pub fn operation<'a>(action: &'a str, id: &'a str) -> Result<Operation<'a>> {
     if action != "list" && (id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err("需要完整容器 ID".into());
@@ -115,54 +129,6 @@ pub fn operation<'a>(action: &'a str, id: &'a str) -> Result<Operation<'a>> {
         action,
     })
 }
-fn command(via: Option<&Asset>, op: &Operation) -> Command {
-    if let Some(a) = via {
-        let mut c = Command::new(ssh::program());
-        c.args(ssh::args(a, true))
-            .arg("docker")
-            .arg("--host=unix:///var/run/docker.sock");
-        for s in &op.args {
-            c.arg(format!("'{s}'"));
-        }
-        return c;
-    }
-    #[cfg(windows)]
-    let mut c = Command::new("docker.exe");
-    #[cfg(not(windows))]
-    let mut c = Command::new(
-        [
-            "/usr/local/bin/docker",
-            "/opt/homebrew/bin/docker",
-            "/Applications/Docker.app/Contents/Resources/bin/docker",
-        ]
-        .into_iter()
-        .find(|s| std::path::Path::new(s).is_file())
-        .unwrap_or("docker"),
-    );
-    // 不继承用户当前选择的远程 Docker context。
-    c.env_remove("DOCKER_CONTEXT")
-        .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_TLS_VERIFY")
-        .env_remove("DOCKER_CERT_PATH")
-        .arg(if cfg!(windows) {
-            "--host=npipe:////./pipe/docker_engine"
-        } else {
-            "--host=unix:///var/run/docker.sock"
-        })
-        .args(&op.args);
-    c
-}
-async fn read(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.take(2_097_153)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|_| "容器输出读取失败")?;
-    if bytes.len() > 2_097_152 {
-        return Err("容器返回超过 2 MiB，请缩小日志量".into());
-    }
-    Ok(bytes)
-}
 fn listing(text: &str) -> Result<Value> {
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -175,37 +141,11 @@ fn listing(text: &str) -> Result<Value> {
     }
     Ok(json!({"containers":rows}))
 }
-pub async fn execute(via: Option<&Asset>, op: &Operation<'_>) -> Result<Value> {
-    let mut cmd = command(via, op);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let mut child = cmd
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "无法启动系统 Docker CLI 或 OpenSSH")?;
-    let out = child.stdout.take().ok_or("无法读取容器输出")?;
-    let err = child.stderr.take().ok_or("无法读取容器输出")?;
-    let (stdout, stderr, status) = tokio::time::timeout(Duration::from_secs(40), async {
-        tokio::try_join!(read(out), read(err), async {
-            child
-                .wait()
-                .await
-                .map_err(|_| String::from("Docker 命令中断"))
-        })
-    })
-    .await
-    .map_err(|_| "Docker 请求超时，请刷新核实状态")??;
-    if !status.success() {
-        return Err(if via.is_some() {
-            "远程 Docker 操作失败，请核对主机指纹、SSH 密钥和远程 Docker 权限"
-        } else {
-            "本机 Docker 操作失败，请检查引擎和容器状态"
-        }
-        .into());
-    }
+pub async fn execute(engine: &Engine, op: &Operation<'_>) -> Result<Value> {
+    let Output {
+        out: stdout,
+        err: stderr,
+    } = engine.run(&op.args, &[]).await?;
     let text = String::from_utf8_lossy(&stdout);
     match op.action {
         "list" => listing(&text),

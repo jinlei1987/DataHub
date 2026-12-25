@@ -116,6 +116,11 @@ final class RowEdit {
         var old = row.get(pos);
         var change = req.path(restore ? "old" : "value");
         String value = change.isNull() ? null : change.asText();
+        // JSON/JSONB 写入后可能重排键、空格。预览和写后核对使用同一数据库的规范表示。
+        if (value != null && (col.base().equals("json") || col.base().equals("jsonb"))) {
+            if (value.length() > 65536) throw new IllegalArgumentException("JSON 超出编辑上限");
+            value = canonicalJson(db, col, value, tab.mysql());
+        }
         if (!change.isTextual() && !change.isNull()
                 || value == null && !col.nullable()
                 || value != null && (value.length() > 65536 || value.indexOf(0) >= 0)
@@ -148,6 +153,39 @@ final class RowEdit {
         if (!row.equals(read(db, select, keys, values, tab.mysql(), fields.size())))
             throw new IllegalArgumentException("写后结果与预览不同，已回滚，请使用字段原始格式");
         return Map.of("written", 1);
+    }
+
+    private static String canonicalJson(Connection db, ColumnInfo column, String value, boolean mysql)
+            throws SQLException {
+        var reader = TableEdit.JSON.reader()
+                .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        JsonNode input;
+        try {
+            input = reader.readTree(value);
+        } catch (java.io.IOException ex) {
+            throw new IllegalArgumentException("JSON 格式无效或存在重复的键");
+        }
+        String sql = mysql ? "SELECT CAST(? AS JSON)" :
+                column.base().equals("jsonb") ? "SELECT CAST(? AS jsonb)::text" : "SELECT CAST(? AS json)::text";
+        try (var statement = db.prepareStatement(sql)) {
+            statement.setQueryTimeout(5);
+            statement.setString(1, value);
+            try (var rs = statement.executeQuery()) {
+                if (!rs.next()) throw new IllegalArgumentException("无法核对 JSON");
+                String result = rs.getString(1);
+                if (result == null || result.length() > 65536 || ColumnInfo.sensitive(result))
+                    throw new IllegalArgumentException("JSON 包含敏感字段或超出编辑上限");
+                try {
+                    if (!input.equals(reader.readTree(result)))
+                        throw new IllegalArgumentException("数据库转换会改变 JSON 内容或精度，已停止修改");
+                } catch (java.io.IOException ex) {
+                    throw new IllegalArgumentException("无法验证数据库返回的 JSON");
+                }
+                return result;
+            }
+        }
     }
 
     private static List<String> read(

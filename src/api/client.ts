@@ -1,9 +1,10 @@
+import { access } from "./project-access";
 import { resultCell } from "./sql";
 import type { Definition } from "./schema";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 export const desktop = isTauri();
 export const windows = /Windows/i.test(navigator.userAgent);
-export const credentialStore = windows ? "Windows 凭据管理器" : "macOS 钥匙串";
+export const credentialStore = "项目密码加密";
 export const shortcut = (text: string) =>
   windows ? text.replace("⇧ ", "Shift + ").replace("⌘ ", "Ctrl + ") : text;
 export const engines = {
@@ -29,9 +30,26 @@ export interface Binding {
 }
 export const bindingLabel = (b: Binding) =>
   b.gateway + " / " + b.asset + " · " + b.service + ":" + b.servicePort;
-export const targetLabel = (p: Pick<Profile, "bastion" | "host" | "port">) =>
-  p.bastion ? "堡垒机 · " + bindingLabel(p.bastion) : p.host + ":" + p.port;
+export const targetLabel = (
+  p: Pick<Profile, "bastion" | "host" | "port" | "tunnel">,
+) =>
+  p.bastion
+    ? "堡垒机 · " + bindingLabel(p.bastion)
+    : (p.tunnel ? "SSH · " + p.tunnel.host + " → " : "") +
+      p.host +
+      ":" +
+      p.port;
 export interface Profile {
+  schema?: string;
+  tunnel?: {
+    id: string;
+    project: string;
+    host: string;
+    port: number;
+    user: string;
+    fingerprint: string;
+    targetId?: string | null;
+  };
   bastion?: Binding;
   name: string;
   kind: Kind;
@@ -95,10 +113,21 @@ export const emptyProfile = (kind: Kind): Profile => ({
   env: "dev",
   tls: false,
 });
-export function api<T>(command: string, args?: Record<string, unknown>) {
+export async function api<T>(command: string, args?: Record<string, unknown>) {
   if (!desktop)
     return Promise.reject(new Error("请在 OpsHub 桌面端连接外部数据库"));
-  return invoke<T>(command, args);
+  // 只有后端在业务操作之前返回的项目锁信号允许继续，普通错误不重试。
+  const handled = new Set<string>();
+  for (;;) {
+    try {
+      return await invoke<T>(command, args);
+    } catch (e) {
+      const match = /^PROJECT_LOCKED:([0-9a-f-]{36}|)$/.exec(String(e));
+      if (!match || handled.has(match[1])) throw e;
+      handled.add(match[1]);
+      await access(match[1]);
+    }
+  }
 }
 export const demo: Connection = {
   id: "demo",

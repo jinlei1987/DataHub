@@ -23,7 +23,8 @@ pub struct Plan {
 }
 impl Plan {
     pub fn uses(&self, id: &str) -> bool {
-        self.request.source == id || self.request.destination == id
+        crate::scope::root(&self.request.source) == id
+            || crate::scope::root(&self.request.destination) == id
     }
     pub fn expired(&self) -> bool {
         self.created.elapsed() >= Duration::from_secs(300)
@@ -31,7 +32,7 @@ impl Plan {
 }
 impl Service {
     pub(crate) fn endpoint(&self, id: &str) -> Result<(Profile, String)> {
-        let (p, remember) = self.db.get(id)?;
+        let (p, remember) = self.db.scoped(id)?;
         p.validate()?;
         if !matches!(p.kind.as_str(), "postgres" | "mysql") || p.database.is_empty() {
             return Err("仅支持指定数据库的 MySQL / PostgreSQL 连接".into());
@@ -47,7 +48,8 @@ impl Service {
         if write_pass.trim().is_empty() {
             return Err("目标连接必须已设置密码".into());
         }
-        let same_server = src.resolved_port().await? == dst.resolved_port().await?
+        let same_server = src.tunnel == dst.tunnel
+            && src.resolved_port().await? == dst.resolved_port().await?
             && (src.host.eq_ignore_ascii_case(&dst.host)
                 || (["localhost", "127.0.0.1"].contains(&src.host.as_str())
                     && ["localhost", "127.0.0.1"].contains(&dst.host.as_str())));
@@ -105,7 +107,7 @@ impl Service {
         data["keyColumns"] = checked["keyColumns"].clone();
         data["mapping"] = checked["mapping"].clone();
         data["table"] = json!(request.destination_table);
-        eprintln!("[info] actor=local request={token} action=preview source={} destination={} rows={count}",request.source,request.destination);
+        eprintln!("[info] actor=local request={token} action=preview source={} destination={} rows={count}",crate::scope::root(&request.source),crate::scope::root(&request.destination));
         *slot = Some(Plan {
             token,
             request,

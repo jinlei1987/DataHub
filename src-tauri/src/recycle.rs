@@ -47,9 +47,9 @@ impl Service {
         &self,
         p: &Profile,
         password: &str,
-    ) -> Result<MultiplexedConnection> {
-        let mut conn = redis_connection(p, password).await.map_err(|e| {
-            if p.bastion.is_some() {
+    ) -> Result<(MultiplexedConnection, Option<crate::ops::tunnel::Lease>)> {
+        let (mut conn, lease) = redis_connection(self, p, password).await.map_err(|e| {
+            if p.bastion.is_some() || p.tunnel.is_some() {
                 e
             } else {
                 PASSWORD.into()
@@ -61,7 +61,7 @@ impl Service {
             .query_async::<String>(&mut conn)
             .await
             .map_err(|_| PASSWORD)?;
-        Ok(conn)
+        Ok((conn, lease))
     }
     pub async fn guarded_delete(&self, id: &str, name: &str, password: &str) -> Result<()> {
         let _lock = self.bin.lock.try_lock().map_err(|_| "已有回收操作进行中")?;
@@ -71,7 +71,7 @@ impl Service {
         if password.trim().is_empty() || password != known {
             return Err(PASSWORD.into());
         }
-        let mut conn = self.verified(&p, password).await?;
+        let (mut conn, _lease) = self.verified(&p, password).await?;
         let saved: Option<(Vec<u8>, i64, i64)> = redis::cmd("EVAL")
             .arg(SNAPSHOT)
             .arg(1)
@@ -157,7 +157,7 @@ impl Service {
         let pass = self
             .session_secret(&id, remember)
             .map_err(|_| "请先重新连接原数据库，再恢复数据")?;
-        let mut conn = redis_connection(&p, &pass).await?;
+        let (mut conn, _lease) = redis_connection(self, &p, &pass).await?;
         self.db.read_copy(item)?;
         // 不使用 REPLACE，原键已被重建时保留两个版本。
         redis::cmd("RESTORE")

@@ -48,7 +48,7 @@ impl Repository {
     pub fn has_copies(&self, id: &str) -> Result<bool> {
         self.bin_db()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM dh_recycle WHERE connection_id=?1 AND deleted=0)",
+                "SELECT EXISTS(SELECT 1 FROM dh_recycle WHERE (connection_id=?1 OR (connection_id>=?1 || '/' AND connection_id<?1 || '0')) AND deleted=0)",
                 [id],
                 |r| r.get(0),
             )

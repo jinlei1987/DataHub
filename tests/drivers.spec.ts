@@ -203,7 +203,7 @@ test("未内置驱动的类型允许导入，也能取消默认并移除最后�
 }) => {
   await page.getByTitle("新建连接", { exact: true }).first().click();
   await page.getByText("GBase 8a", { exact: true }).click();
-  await expect(page.getByText("保存并连接")).toBeDisabled();
+  await expect(page.getByText("创建并连接")).toBeDisabled();
   await page.getByRole("button", { name: "管理驱动" }).click();
   const manager = page.locator(".manager");
   await expect(manager).toContainText("尚未安装");
@@ -214,5 +214,79 @@ test("未内置驱动的类型允许导入，也能取消默认并移除最后�
   await manager.getByRole("button", { name: /移\s*除/ }).click();
   await manager.getByText("确认移除").click();
   await expect(manager).toContainText("尚未安装");
-  await expect(page.getByText("保存并连接")).toBeDisabled();
+  await expect(page.getByText("创建并连接")).toBeDisabled();
+});
+
+test("悬停图标可点击，更多与右键均可移除，取消保留本机连接", async ({
+  page,
+}) => {
+  const node = page.getByTitle("订单库", { exact: true });
+  const menu = page.locator(".context-actions");
+  await node.hover();
+  await page.getByTitle("移除连接", { exact: true }).click();
+  const modal = page.locator(".ant-modal:visible");
+  await expect(modal).toContainText("数据库内容不变");
+  await modal.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(modal).toHaveCount(0);
+  await page.getByRole("button", { name: "订单库 的连接操作" }).click();
+  await menu.getByText("移除连接").click();
+  await expect(modal).toContainText("移除连接「订单库」");
+  await modal.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(modal).toHaveCount(0);
+  await node.click({ button: "right" });
+  await expect(menu.getByText("移除连接")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page
+    .locator(".node-name")
+    .filter({ hasText: "零售示例" })
+    .click({ button: "right" });
+  await expect(menu.getByText("新建查询")).toBeVisible();
+  await expect(menu.getByText("移除连接")).toHaveCount(0);
+});
+
+test("复制同一目标先提示，返回保留表单，不会覆盖原连接", async ({ page }) => {
+  await page.getByTitle("订单库", { exact: true }).click({ button: "right" });
+  await page.locator(".context-actions").getByText("复制连接").click();
+  await page.getByText("创建并连接").click();
+  await expect(page.getByText("已有相同的连接")).toBeVisible();
+  await page.getByText("返回检查").click();
+  await expect(page.locator(".fields").getByLabel("连接名称")).toHaveValue(
+    "订单库 副本",
+  );
+  await expect(page.getByTitle("订单库", { exact: true })).toHaveCount(1);
+});
+
+test("移除连接只在确认后通知本机，并从列表消失", async ({ page }) => {
+  await page.evaluate(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    const requests: { id: string; remove: boolean }[] = [];
+    (window as any).disconnects = requests;
+    api.invoke = async (cmd: string, args: any) => {
+      if (cmd === "disconnect") {
+        requests.push(args);
+        return;
+      }
+      const result = await invoke(cmd, args);
+      if (cmd === "inventory" && requests[0]?.remove)
+        result.profiles = result.profiles.filter(
+          (c: any) => c.id !== requests[0].id,
+        );
+      return result;
+    };
+  });
+  const row = page.getByTitle("订单库", { exact: true });
+  await row.click({ button: "right" });
+  await page.locator(".context-actions").getByText("移除连接").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("已保存的凭据");
+  expect(await page.evaluate(() => (window as any).disconnects)).toEqual([]);
+  await dialog.getByRole("button", { name: "移除连接", exact: true }).click();
+  await expect(row).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).disconnects)).toEqual([
+    { id: "p", remove: true },
+  ]);
+  await expect(
+    page.locator(".node-name").filter({ hasText: "零售示例" }),
+  ).toBeVisible();
 });

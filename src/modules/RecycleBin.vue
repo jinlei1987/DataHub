@@ -74,7 +74,7 @@ const choice = ref<{ item: Item; restore: boolean }>();
 const profile = computed(() => ws.danger?.connection.profile);
 const time = (s: number) =>
   new Date(s * 1000).toLocaleString("zh-CN", { hour12: false });
-const source = (id: string) => ws.saved.find((c) => c.id === id)?.profile;
+const source = (id: string) => ws.resolve(id)?.profile;
 watch(
   () => ws.danger,
   () => {

@@ -61,7 +61,7 @@ async function show(c: Connection, o: string, action = "字段") {
   if (busy.value) return;
   discard();
   tableNote.value = "";
-  namespace.value = "public";
+  namespace.value = c.profile.schema || ws.catalogs[c.id]?.schema || "public";
   bound.value = "0";
   comparison.value = ">=";
   const ticket = ++epoch;

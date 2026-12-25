@@ -12,6 +12,7 @@ import {
 } from "lucide-vue-next";
 import { api } from "../../api/client";
 
+defineEmits<{ manage: [] }>();
 const props = defineProps<{ session: string; visible: boolean }>();
 const INTERVAL = 3000;
 const HISTORY = 30;
@@ -31,6 +32,11 @@ type Counters = {
   tx: number;
   at: number;
 };
+const load = ref(""),
+  mounts = ref<string[][]>([]),
+  devices = ref<string[][]>([]),
+  storage = ref(false);
+let sectors = new Map<string, number[]>();
 const history = ref<Point[]>([]);
 const memory = ref(""),
   disk = ref("");
@@ -118,11 +124,40 @@ function consume(text: string) {
       tx: rate(tx, "tx"),
     },
   ];
+  load.value = sample("load").join(" / ");
+  mounts.value = lines
+    .filter((l) => l.startsWith("mount "))
+    .map((l) => l.split(" ").slice(1));
+  const next = new Map<string, number[]>();
+  devices.value = lines
+    .filter((l) => l.startsWith("io "))
+    .map((l) => {
+      const [, name, read, write] = l.split(" ");
+      next.set(name, [+read, +write]);
+      const last = sectors.get(name);
+      const throughput = (n: number, i: number) =>
+        prev && last && n >= last[i] && at > prev.at
+          ? speed(((n - last[i]) * 512000) / (at - prev.at))
+          : "—";
+      return [name, throughput(+read, 0), throughput(+write, 1)];
+    });
+  sectors = next;
   previous = { total, idle, rx, tx, at };
   rows.value = lines
     .map((line) => line.trim().match(/^(\d+)\s+([\d.-]+)\s+([\d.-]+)\s+(.+)$/))
     .filter((match): match is RegExpMatchArray => !!match)
-    .map((match) => match.slice(1));
+    .map((match) => {
+      const extra = match[4].match(/^(\S+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+      return extra
+        ? [
+            ...match.slice(1, 4),
+            extra[4],
+            extra[1],
+            format(+extra[2] / 1024) + " MiB",
+            extra[3],
+          ]
+        : match.slice(1);
+    });
   time.value = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
 
@@ -236,6 +271,10 @@ watch(
   [() => props.session, () => props.visible],
   () => {
     stop();
+    load.value = "";
+    mounts.value = [];
+    devices.value = [];
+    sectors.clear();
     history.value = [];
     rows.value = [];
     disk.value = memory.value = time.value = error.value = "";
@@ -250,7 +289,14 @@ onBeforeUnmount(stop);
   <div class="monitor">
     <header class="op-line">
       <Server />
-      <b>Linux 主机</b>
+      <b>Linux 主机</b
+      ><button :class="{ chosen: !storage }" @click="storage = false">
+        进程</button
+      ><button :class="{ chosen: storage }" @click="storage = true">
+        磁盘 I/O
+      </button>
+      <button @click="$emit('manage')">进程管理</button>
+      <small v-if="load" title="最近 1、5、15 分钟">负载 {{ load }}</small>
       <span class="spacer" />
       <small v-if="error" role="alert" :title="error">{{ error }}</small>
       <small v-else class="sampling"
@@ -320,13 +366,50 @@ onBeforeUnmount(stop);
       </section>
     </div>
     <div v-if="time" class="processes">
-      <table aria-label="主机进程">
+      <template v-if="storage"
+        ><table>
+          <thead>
+            <tr>
+              <th>设备</th>
+              <th>读取</th>
+              <th>写入</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in devices" :key="d[0]">
+              <td v-for="(v, i) in d" :key="i">{{ v }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!devices.length">未获取块设备统计</p>
+        <table>
+          <thead>
+            <tr>
+              <th>挂载点</th>
+              <th>已用 / 总量</th>
+              <th>使用率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in mounts" :key="m[2]">
+              <td>{{ m[2] }}</td>
+              <td>{{ capacity(+m[1], +m[0]) }}</td>
+              <td>{{ ratio(+m[1], +m[0]) ?? "—" }}%</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!mounts.length">未获取设备挂载信息</p></template
+      >
+      <table v-else aria-label="主机进程">
         <thead>
           <tr>
             <th scope="col">进程名称</th>
             <th scope="col">PID</th>
             <th scope="col">CPU</th>
             <th scope="col">内存</th>
+            <th>状态</th>
+            <th>驻留内存</th>
+            <th>运行时长</th>
           </tr>
         </thead>
         <tbody>
@@ -335,6 +418,9 @@ onBeforeUnmount(stop);
             <td>{{ row[0] }}</td>
             <td>{{ percent(row[1]) }}</td>
             <td>{{ percent(row[2]) }}</td>
+            <td>{{ row[4] || "—" }}</td>
+            <td>{{ row[5] || "—" }}</td>
+            <td>{{ row[6] || "—" }}</td>
           </tr>
         </tbody>
       </table>
@@ -492,6 +578,7 @@ header small[role="alert"] {
   overscroll-behavior: contain;
 }
 table {
+  min-width: calc(var(--op-input) * 3);
   width: 100%;
   border-spacing: 0;
   border-collapse: separate;
@@ -519,7 +606,7 @@ th {
 th:first-child,
 td:first-child {
   text-align: left;
-  width: 46%;
+  width: 27%;
 }
 td:first-child {
   font-family: var(--mono);

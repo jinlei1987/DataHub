@@ -80,6 +80,8 @@ const {
   selection,
   download,
   exporting,
+  exported,
+  cancelExport,
   clear,
 } = useGrid();
 const inspector = ref(""),
@@ -170,7 +172,8 @@ function keyboard(e: KeyboardEvent) {
   }
 }
 function exportMenu(e: MouseEvent) {
-  if (!tablePage.value && !rectangle.value) return download("loaded");
+  if (!tablePage.value && !rectangle.value && !ws.tab?.cursor)
+    return download("loaded");
   menu.value?.show(e, [
     {
       label: "当前页 · " + current.value.length + " 行",
@@ -181,10 +184,13 @@ function exportMenu(e: MouseEvent) {
       disabled: !rectangle.value,
       run: () => download("selection"),
     },
+    ...(ws.tab?.cursor
+      ? [{ label: "完整查询结果 · 分批导出", run: () => download("cursor") }]
+      : []),
     {
       disabled: mongo.value,
       label: remote.value
-        ? "全部匹配 · 最多 1 万行"
+        ? "全部匹配 · 分批导出"
         : "已加载筛选结果 · " + indices.value.length + " 行",
       run: () => download("all"),
     },
@@ -365,6 +371,12 @@ function copy() {
         </button>
         <button
           v-if="ws.canDesign && result?.versions && dataKind === 'table'"
+          @click="batch?.importFile()"
+        >
+          导入
+        </button>
+        <button
+          v-if="ws.canDesign && result?.versions && dataKind === 'table'"
           class="remove-rows"
           :disabled="!selectedRows.length"
           @click="rowAction('deleteRows')"
@@ -463,11 +475,14 @@ function copy() {
           <Copy />
         </button>
         <button
-          :disabled="!result || exporting"
+          v-if="!exporting"
+          :disabled="!result"
           title="导出 CSV"
           @click="exportMenu"
         >
-          <Download />导出
+          <Download />导出</button
+        ><button v-else @click="cancelExport">
+          取消导出 · {{ exported }} 行
         </button>
       </template>
     </div>
@@ -511,7 +526,13 @@ function copy() {
             result.rows.length +
             " 行。"
           : "等待执行查询。"
-      }}{{ result?.more ? " 已达到预览上限，请缩小查询范围。" : "" }}
+      }}{{
+        ws.tab?.cursor
+          ? " 可继续加载或完整导出。"
+          : result?.more
+            ? " 已达到预览上限，请缩小查询范围。"
+            : ""
+      }}
     </div>
     <div v-else-if="!result && tablePage" class="empty">
       <button @click="ws.refresh()">
@@ -660,9 +681,20 @@ function copy() {
               ? total == null
                 ? "总数未统计"
                 : "共 " + total + " 行"
-              : (tablePage ? "已加载 " : "共 ") + indices.length + " 行"
-          }}{{ !remote && result.more ? "（预览截断）" : "" }}</span
+              : (tablePage || result.more ? "已加载 " : "共 ") +
+                indices.length +
+                " 行"
+          }}{{
+            !remote && result.more && !ws.tab?.cursor ? "（预览截断）" : ""
+          }}</span
         >
+        <button
+          v-if="ws.tab?.cursor"
+          :disabled="!!ws.tab.running || exporting || !ws.canLoad(ws.tab)"
+          @click="ws.loadMore(ws.tab)"
+        >
+          {{ ws.canLoad(ws.tab) ? "继续加载" : "预览已满，请完整导出" }}
+        </button>
         <button v-if="remote && !mongo" @click="jump(page, true)">统计</button>
         <span v-if="remote && !result.stable" class="failure"
           >无主键，翻页顺序可能变化</span
@@ -692,7 +724,12 @@ function copy() {
         / {{ pages ?? "?" }}
         <button
           title="下一页"
-          :disabled="remote ? !result.more : page >= (pages || 1)"
+          :disabled="
+            remote
+              ? !result.more
+              : page >= (pages || 1) &&
+                (!ws.tab || !!ws.tab.filter || !ws.canLoad(ws.tab) || exporting)
+          "
           @click="jump(page + 1)"
         >
           <ChevronRight />

@@ -4,6 +4,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 use tokio::sync::oneshot;
 
 pub struct Service {
+    pub links: crate::ops::managed::Links,
+    pub pool: crate::ops::engine::Pool,
     // 配置与凭据必须成对读写，避免并发查询取得另一目标的口令。
     pub credentials: Mutex<()>,
     pub drivers: crate::drivers::DriverStore,
@@ -34,12 +36,16 @@ impl Service {
                     | "script"
                     | "browse"
                     | "metadata"
+                    | "diagnostic"
+                    | "estimate"
                     | "mongo_page"
                     | "mongo_indexes"
             )
             || (matches!(action, "mongo_page" | "mongo_indexes") && p.kind != "mongo")
-            || (matches!(action, "browse" | "metadata" | "script")
-                && !matches!(p.kind.as_str(), "postgres" | "mysql"))
+            || (matches!(
+                action,
+                "browse" | "metadata" | "diagnostic" | "estimate" | "script"
+            ) && !matches!(p.kind.as_str(), "postgres" | "mysql"))
             || (action == "describe"
                 && (!matches!(p.kind.as_str(), "mysql" | "postgres")
                     || text.is_empty()
@@ -49,8 +55,11 @@ impl Service {
         }
         tokio::time::timeout(Duration::from_secs(21), async {
             match p.kind.as_str() {
-                "redis" => adapters::redis_request(p, password, action, text).await,
-                "mongo" => adapters::mongo_request(p, password, action, text).await,
+                "redis" => adapters::redis_request(self, p, password, action, text).await,
+                "mongo" => {
+                    let (target, _lease) = self.route(p).await?;
+                    adapters::mongo_request(&target, password, action, text).await
+                }
                 _ => adapters::jdbc(self, p, password, action, text).await,
             }
         })
@@ -66,7 +75,7 @@ impl Service {
     ) -> Result<Value, String> {
         let (profile, password) = {
             let _credentials = self.credentials.lock().unwrap();
-            let (profile, remember) = self.db.get(id)?;
+            let (profile, remember) = self.db.scoped(id)?;
             (profile, self.session_secret(id, remember)?)
         };
         let (tx, rx) = oneshot::channel();
@@ -83,7 +92,7 @@ impl Service {
             "[{}] request={} connection={} kind={} action={} success={}",
             if outcome.is_ok() { "info" } else { "warn" },
             request_id,
-            id,
+            crate::scope::root(id),
             profile.kind,
             action,
             outcome.is_ok()
@@ -94,6 +103,7 @@ impl Service {
 
 impl Service {
     pub fn session_secret(&self, id: &str, remember: bool) -> Result<String, String> {
+        let id = crate::scope::root(id);
         if let Some(pass) = self.sessions.lock().unwrap().get(id).cloned() {
             return Ok(pass);
         }
@@ -117,7 +127,11 @@ impl Service {
         if old.kind != p.kind {
             return Err("变更数据库类型请新建连接".into());
         }
-        let moved = !crate::bastion::same_target(&old.bastion, &p.bastion)
+        if let Some(route) = &p.tunnel {
+            route.check_project(&self.db.owner(id)?)?;
+        }
+        let moved = old.tunnel != p.tunnel
+            || !crate::bastion::same_target(&old.bastion, &p.bastion)
             || old.host != p.host
             || old.port != p.port
             || old.database != p.database
@@ -161,7 +175,10 @@ impl Service {
             *transfer = None;
         }
         let mut edit = self.bin.edit.lock().unwrap();
-        if edit.as_ref().is_some_and(|plan| plan.id == id) {
+        if edit
+            .as_ref()
+            .is_some_and(|plan| crate::scope::root(&plan.id) == id)
+        {
             *edit = None;
         }
         Ok(())

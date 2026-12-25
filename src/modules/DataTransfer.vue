@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableCompare from "./table-compare.vue";
 import { targetLabel } from "../api/client";
 import { computed, reactive, ref } from "vue";
 import {
@@ -43,8 +44,9 @@ const sides = ["source", "destination"] as const;
 const ids = reactive({ source: "", destination: "" });
 const tables = reactive({ source: "", destination: "" });
 const choices = computed(() =>
-  ws.saved.filter(
+  ws.connections.filter(
     (c) =>
+      c.id !== "demo" &&
       !!ws.catalogs[c.id] &&
       ["postgres", "mysql"].includes(c.profile.kind) &&
       !!c.profile.database,
@@ -53,7 +55,11 @@ const choices = computed(() =>
 const selected = (side: (typeof sides)[number]) =>
   choices.value.find((c) => c.id === ids[side]);
 const label = (c: Connection) =>
-  c.profile.name + " / " + c.profile.database + " · " + titleOf(c);
+  c.profile.name +
+  " / " +
+  [c.profile.database, c.profile.schema].filter(Boolean).join(" / ") +
+  " · " +
+  titleOf(c);
 const options = computed(() =>
   choices.value.map((c) => ({ label: label(c), value: c.id })),
 );
@@ -384,6 +390,14 @@ async function submit() {
         </template>
       </div>
       <div v-if="!plan" class="queue">
+        <TableCompare
+          v-if="ready && !busy && selected('source') && selected('destination')"
+          :key="JSON.stringify([ids, tables])"
+          :source="selected('source')!"
+          :target="selected('destination')!"
+          :left="tables.source"
+          :right="tables.destination"
+        />
         <details v-if="ids.destination && ids.source">
           <summary>批量选择同名表</summary>
           <a-select

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CellDiff from "../components/cell-diff.vue";
 import { targetLabel } from "../api/client";
 import { computed, ref } from "vue";
 import {
@@ -28,6 +29,10 @@ interface Plan {
   old: string | null;
 }
 interface Draft {
+  json?: boolean;
+  native?: boolean;
+  expanded?: boolean;
+  diff?: boolean;
   kind: Kind;
   column: string;
   old: string | null;
@@ -53,9 +58,39 @@ const options = [
 const nextValue = computed(() =>
   draft.value?.nil ? null : draft.value?.value,
 );
+const jsonError = computed(() => {
+  const d = draft.value;
+  if (!d?.json || d.nil) return "";
+  try {
+    JSON.parse(d.value);
+    return "";
+  } catch {
+    return "JSON 格式无效，请检查引号、逗号和括号";
+  }
+});
+// 仅改动字面量外的空白，避免转换大整数、改变 Unicode 转义或丢失重复键。
+function pretty() {
+  const d = draft.value;
+  if (!d || jsonError.value) return;
+  let depth = 0,
+    result = "";
+  const tokens =
+    d.value.match(/"(?:[^"\\]|\\.)*"|[^\s{}[\],:"]+|[{}[\],:]/g) ?? [];
+  const line = () => "\n" + "  ".repeat(Math.min(depth, 32));
+  for (const [i, t] of tokens.entries()) {
+    if (t === "{" || t === "[") {
+      depth++;
+      result += t + (["]", "}"].includes(tokens[i + 1]) ? "" : line());
+    } else if (t === "}" || t === "]") {
+      depth--;
+      result += (["[", "{"].includes(tokens[i - 1]) ? "" : line()) + t;
+    } else result += t === "," ? "," + line() : t === ":" ? ": " : t;
+  }
+  d.value = result;
+}
 const valid = computed(() => {
   const d = draft.value;
-  if (!d || !ws.canDesign || busy.value) return false;
+  if (!d || !ws.canDesign || busy.value || jsonError.value) return false;
   if (plan.value) return !!password.value.trim();
   return (
     d.column.trim() &&
@@ -85,7 +120,11 @@ function editCell(i: number, j: number, nil = false) {
       field.primary ? [[field.name, r.rows[i][k]!]] : [],
     ),
   );
+  const native = /^jsonb?$/i.test(f.base || f.type);
   draft.value = {
+    native,
+    json: native,
+    expanded: native || (old?.length ?? 0) > 180,
     kind: "cell",
     column: f.name,
     old,
@@ -173,6 +212,7 @@ async function submit() {
 <template>
   <a-modal
     :open="!!draft"
+    :width="draft?.expanded ? 'min(94vw, var(--object-drawer))' : undefined"
     :title="draft ? titles[draft.kind] : ''"
     :closable="!busy"
     :mask-closable="false"
@@ -212,7 +252,40 @@ async function submit() {
         新字段允许 NULL。回收站保留原结构，不会自动删除新增字段。
       </p>
       <template v-if="!plan">
-        <template v-if="draft.kind === 'add'">
+        <div v-if="draft.kind === 'cell'" class="op-line">
+          <b>{{ draft.column }}</b><span class="spacer" />
+          <a-checkbox
+            v-model:checked="draft.json"
+            :disabled="draft.native || busy"
+            >JSON</a-checkbox
+          >
+          <button
+            v-if="draft.json"
+            :disabled="!!jsonError || draft.nil || busy"
+            @click="pretty"
+          >
+            格式化
+          </button>
+          <button v-if="!draft.diff" @click="draft.expanded = !draft.expanded">
+            {{ draft.expanded ? "收起" : "展开编辑" }}
+          </button>
+          <button
+            :disabled="busy || draft.nil"
+            @click="
+              draft.diff = !draft.diff;
+              draft.expanded = true;
+            "
+          >
+            {{ draft.diff ? "返回编辑" : "对比修改" }}
+          </button>
+        </div>
+        <p v-if="jsonError" role="alert">{{ jsonError }}</p>
+        <CellDiff
+          v-if="draft.diff && !draft.nil"
+          :old="draft.old ?? ''"
+          :value="draft.value"
+        />
+        <template v-else-if="draft.kind === 'add'">
           <a-input
             v-model:value="draft.column"
             placeholder="新字段名"
@@ -234,7 +307,8 @@ async function submit() {
           v-else
           v-model:value="draft.value"
           placeholder="新值"
-          :rows="3"
+          :rows="draft.expanded ? 14 : 3"
+          :class="{ wide: draft.expanded }"
           :disabled="busy || draft.nil"
         />
         <a-checkbox
@@ -268,11 +342,17 @@ async function submit() {
   </a-modal>
 </template>
 <style scoped>
+textarea.wide {
+  font-family: var(--mono);
+}
 .edit-form {
   display: flex;
   gap: var(--pad);
   padding: var(--pad);
   align-items: center;
+}
+textarea.wide {
+  font-family: var(--mono);
 }
 .edit-form {
   flex-direction: column;

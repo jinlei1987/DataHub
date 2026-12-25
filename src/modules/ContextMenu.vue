@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { Menu as AMenu, MenuItem as AMenuItem } from "ant-design-vue";
 import { nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
-type Action = { label: string; disabled?: boolean; run: () => unknown };
+type Action = {
+  label: string;
+  danger?: boolean;
+  disabled?: boolean;
+  run: () => unknown;
+};
 const actions = shallowRef<Action[]>([]);
 const root = ref<HTMLElement>();
 const left = ref(0),
@@ -36,8 +41,9 @@ async function show(e: MouseEvent, items: Action[]) {
   anchor = e.currentTarget as Element;
   origin = anchor.getBoundingClientRect();
   actions.value = items;
-  left.value = e.clientX;
-  top.value = e.clientY;
+  const keyboard = e.type === "click" && !e.detail;
+  left.value = keyboard ? origin.left : e.clientX;
+  top.value = keyboard ? origin.bottom : e.clientY;
   await nextTick();
   const el = root.value;
   if (!el) return;
@@ -81,6 +87,7 @@ defineExpose({ show, close });
         <a-menu-item
           v-for="(item, i) in actions"
           :key="i"
+          :danger="item.danger"
           :disabled="item.disabled"
           >{{ item.label }}</a-menu-item
         >

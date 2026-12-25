@@ -162,7 +162,12 @@ function query(c: Connection) {
       :auto-connect="tab.autoConnect"
       @started="hub.consumeConnect(tab.key)"
     />
-    <DockerView v-else-if="tab.asset.kind === 'docker'" :asset="tab.asset" />
+    <DockerView
+      v-else-if="tab.asset.kind === 'docker'"
+      :asset="tab.asset"
+      :visible="hub.page === tab.key"
+      :tab-key="tab.key"
+    />
     <ModelChat v-else :asset="tab.asset" />
   </section>
 </template>

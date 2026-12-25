@@ -29,6 +29,7 @@ fn model(provider: &str, endpoint: &str) -> Asset {
 }
 #[test]
 fn demo_project_round_trip() {
+    let links = managed::Links::default();
     let path = std::env::temp_dir().join(format!("{}.sqlite", Uuid::new_v4()));
     let repo = Repository(path.clone());
     repo.init().unwrap();
@@ -46,7 +47,7 @@ fn demo_project_round_trip() {
     let db = repo.insert_project(&profile, None, demo).unwrap();
     let h = Uuid::new_v4();
     let d = Uuid::new_v4();
-    save(&repo, host(demo), h, "", false).unwrap();
+    save(&links, &repo, host(demo), h, "", false).unwrap();
     let docker = Asset {
         name: "Engine".into(),
         env: "dev".into(),
@@ -55,7 +56,7 @@ fn demo_project_round_trip() {
         via: h.to_string(),
         ..Default::default()
     };
-    save(&repo, docker, d, "", false).unwrap();
+    save(&links, &repo, docker, d, "", false).unwrap();
     let reopened = Repository(path.clone());
     let inv = reopened.ops_inventory().unwrap();
     assert_eq!(inv["projects"], json!([]));
@@ -65,19 +66,20 @@ fn demo_project_round_trip() {
     let mut ssh = reopened.docker_host(&docker).unwrap().unwrap();
     assert_eq!(ssh.id, h.to_string());
     ssh.name = "更新主机".into();
-    save(&reopened, ssh, h, "", false).unwrap();
+    save(&links, &reopened, ssh, h, "", false).unwrap();
     assert_eq!(
         reopened.asset(&h.to_string(), "ssh").unwrap().name,
         "更新主机"
     );
     let mut api = model("openai", "https://one.invalid/v1");
     api.project = demo.into();
-    assert!(save(&repo, api, Uuid::new_v4(), "", false).is_err());
+    assert!(save(&links, &repo, api, Uuid::new_v4(), "", false).is_err());
     std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn project_isolation() {
+    let links = managed::Links::default();
     let path = std::env::temp_dir().join(format!("{}.sqlite", Uuid::new_v4()));
     let repo = Repository(path.clone());
     repo.init().unwrap();
@@ -100,7 +102,7 @@ fn project_isolation() {
     for invalid in ["", "  ", "missing"] {
         assert!(repo.insert_project(&profile, None, invalid).is_err());
         assert!(repo.link_database(&db, invalid).is_err());
-        assert!(save(&repo, host(invalid), Uuid::new_v4(), "", false).is_err());
+        assert!(save(&links, &repo, host(invalid), Uuid::new_v4(), "", false).is_err());
         let docker = Asset {
             kind: "docker".into(),
             name: "local".into(),
@@ -108,7 +110,7 @@ fn project_isolation() {
             env: "local".into(),
             ..Default::default()
         };
-        assert!(save(&repo, docker, Uuid::new_v4(), "", false).is_err());
+        assert!(save(&links, &repo, docker, Uuid::new_v4(), "", false).is_err());
     }
     assert_eq!(repo.project_name("").unwrap(), "演示项目");
     repo.open()
@@ -116,7 +118,7 @@ fn project_isolation() {
         .execute("UPDATE dh_ops_project SET user_deleted=1 WHERE id=?1", [&q])
         .unwrap();
     assert!(repo.insert_project(&profile, None, &q).is_err());
-    assert!(save(&repo, host(&q), Uuid::new_v4(), "", false).is_err());
+    assert!(save(&links, &repo, host(&q), Uuid::new_v4(), "", false).is_err());
     repo.open()
         .unwrap()
         .execute("UPDATE dh_ops_project SET user_deleted=0 WHERE id=?1", [&q])
@@ -124,7 +126,7 @@ fn project_isolation() {
     assert_eq!(repo.list().unwrap().len(), 1);
     repo.link_database(&db, &p).unwrap();
     let h = Uuid::new_v4();
-    save(&repo, host(&p), h, "", false).unwrap();
+    save(&links, &repo, host(&p), h, "", false).unwrap();
     let mut docker = Asset {
         kind: "docker".into(),
         name: "Engine".into(),
@@ -133,12 +135,12 @@ fn project_isolation() {
         via: h.to_string(),
         ..Default::default()
     };
-    assert!(save(&repo, docker.clone(), Uuid::new_v4(), "", false).is_err());
+    assert!(save(&links, &repo, docker.clone(), Uuid::new_v4(), "", false).is_err());
     docker.env = "dev".into();
     docker.project.clone_from(&q);
-    assert!(save(&repo, docker.clone(), Uuid::new_v4(), "", false).is_err());
+    assert!(save(&links, &repo, docker.clone(), Uuid::new_v4(), "", false).is_err());
     docker.project.clone_from(&p);
-    save(&repo, docker, Uuid::new_v4(), "", false).unwrap();
+    save(&links, &repo, docker, Uuid::new_v4(), "", false).unwrap();
     let reopened = Repository(path.clone());
     let inv = reopened.ops_inventory().unwrap();
     assert_eq!(inv["links"], json!([[db, p]]));
@@ -161,7 +163,7 @@ fn project_isolation() {
         .unwrap();
     legacy.name = "旧主机".into();
     let key = uuid(&legacy.id).unwrap();
-    save(&repo, legacy, key, "", false).unwrap();
+    save(&links, &repo, legacy, key, "", false).unwrap();
     assert_eq!(repo.asset(&key.to_string(), "ssh").unwrap().name, "旧主机");
     let mut before = model("openai", "https://one.invalid/v1");
     before.id = Uuid::new_v4().to_string();
@@ -169,7 +171,7 @@ fn project_isolation() {
     repo.store_asset(&mut before, None).unwrap();
     let mut after = before.clone();
     after.endpoint = "https://two.invalid/v1".into();
-    assert!(save(&repo, after, uuid(&before.id).unwrap(), "", false).is_err());
+    assert!(save(&links, &repo, after, uuid(&before.id).unwrap(), "", false).is_err());
     assert!(!repo
         .ops_inventory()
         .unwrap()
@@ -282,42 +284,51 @@ async fn model_protocols() {
 #[tokio::test]
 #[ignore]
 async fn ssh_fixture_credential_roundtrip() {
+    let links = managed::Links::default();
     let (mut a, password, dir) = managed::tests::fixture();
     let repo = Repository(dir.join(format!("{}.sqlite", Uuid::new_v4())));
     repo.init().unwrap();
     repo.init_ops().unwrap();
     a.project = Uuid::new_v4().to_string();
     repo.save_project(&a.project, "ssh-fixture", true).unwrap();
+    crate::project_keys::init(&repo).unwrap();
+    crate::project_keys::unlock_fixture(&a.project);
     a.ssh.as_mut().unwrap().remember = true;
     // 使用临时服务事先给出的指纹，在隔离工作区完成首次登录。
     managed::connect(a.clone(), password.clone()).await.unwrap();
     let id = Uuid::new_v4();
-    save(&repo, a, id, &password, false).unwrap();
+    save(&links, &repo, a, id, &password, false).unwrap();
     let mut stored = repo.asset(&id.to_string(), "ssh").unwrap();
+    let stored_project = stored.project.clone();
     let key = stored.key_ref.clone();
     let mut wrong = stored.clone();
     wrong.user = "different".into();
-    let blocked = managed::prepare(&repo, &mut wrong, "", false, None)
+    let blocked = managed::prepare(&links, &repo, &mut wrong, "", false, None)
         .await
         .is_err();
-    let verified = managed::prepare(&repo, &mut stored, "", false, None).await;
+    let verified = managed::prepare(&links, &repo, &mut stored, "", false, None).await;
     let private = !repo
         .ops_inventory()
         .unwrap()
         .to_string()
         .contains(&password);
+    // 即使在途请求仍持有旧配置，轮换和取消记住后也不能再用缓存登录。
+    save(&links, &repo, stored.clone(), id, &password, false).unwrap();
+    let rotated = links.login(&stored, String::new()).await.is_err();
+    stored = repo.asset(&id.to_string(), "ssh").unwrap();
+    let replacement = stored.clone();
+    let reloaded = links.login(&stored, String::new()).await.is_ok();
     stored.ssh.as_mut().unwrap().remember = false;
-    save(&repo, stored, id, "", false).unwrap();
-    assert!(matches!(
-        credentials::get_generic_password(managed::STORE, &key),
-        Err(credentials::Error::Missing)
-    ));
-    assert!(verified.is_ok() && blocked && private);
+    save(&links, &repo, stored, id, "", false).unwrap();
+    assert!(crate::project_keys::get(&stored_project, managed::STORE, &key).is_err());
+    assert!(links.login(&replacement, String::new()).await.is_err());
+    assert!(verified.is_ok() && blocked && private && rotated && reloaded);
 }
 
 #[tokio::test]
 #[ignore]
 async fn ssh_fixture_demo_project() {
+    let links = managed::Links::default();
     let (mut a, password, dir) = managed::tests::fixture();
     let repo = Repository(dir.join(format!("{}.sqlite", Uuid::new_v4())));
     repo.init().unwrap();
@@ -325,14 +336,14 @@ async fn ssh_fixture_demo_project() {
     a.project = "builtin:demo".into();
     a.ssh.as_mut().unwrap().remember = false;
     let tested = a.clone();
-    managed::prepare(&repo, &mut a, &password, false, Some(&tested))
+    managed::prepare(&links, &repo, &mut a, &password, false, Some(&tested))
         .await
         .unwrap();
     let id = Uuid::new_v4();
-    save(&repo, a, id, &password, false).unwrap();
+    save(&links, &repo, a, id, &password, false).unwrap();
     let mut saved = repo.asset(&id.to_string(), "ssh").unwrap();
     assert!(saved.project.is_empty() && saved.key_ref.is_empty());
-    managed::prepare(&repo, &mut saved, &password, false, None)
+    managed::prepare(&links, &repo, &mut saved, &password, false, None)
         .await
         .unwrap();
 }

@@ -107,7 +107,27 @@ pub async fn ssh_open(
     resolve(&mut a).await?;
     let target = uuid(&id)?;
     uuid(&session)?;
-    let state = sessions.inner().clone();
+    let mut cmd = CommandBuilder::new(program());
+    cmd.args(args(&a, false));
+    terminal(
+        sessions.inner().clone(),
+        target,
+        session,
+        cols,
+        rows,
+        output,
+        cmd,
+    )
+}
+pub(super) fn terminal(
+    state: Sessions,
+    target: uuid::Uuid,
+    session: String,
+    cols: u16,
+    rows: u16,
+    output: Channel<Vec<u8>>,
+    mut cmd: CommandBuilder,
+) -> Result<()> {
     let mut terminals = state.0.lock().map_err(|_| OFFLINE)?;
     if terminals.contains_key(&session) || terminals.len() >= 16 {
         return Err("终端重复或已达到 16 个会话上限".into());
@@ -117,14 +137,13 @@ pub async fn ssh_open(
         .map_err(|_| "无法创建终端")?;
     let mut reader = pair.master.try_clone_reader().map_err(|_| OFFLINE)?;
     let mut writer = pair.master.take_writer().map_err(|_| OFFLINE)?;
-    let mut cmd = CommandBuilder::new(program());
-    cmd.args(args(&a, false));
+
     cmd.env("TERM", "xterm-256color");
     cmd.env("SSH_ASKPASS_REQUIRE", "never");
     let mut child = pair
         .slave
         .spawn_command(cmd)
-        .map_err(|_| "无法启动系统 OpenSSH 客户端")?;
+        .map_err(|_| "无法启动终端，请检查本机命令行工具")?;
     drop(pair.slave);
     // 远端没有读入时不能阻塞 WebView 线程，也不能持有所有会话共用的锁。
     let (input, rx) = std::sync::mpsc::sync_channel::<String>(128);

@@ -206,3 +206,54 @@ test("按数量排序后多选，删除预览按显示顺序核对两行及各�
   await expect(modal).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).calls[1])).toBe("one");
 });
+test("导入校验行号，映射 CSV 引号和 NULL，只生成草稿", async ({ page }) => {
+  await page.locator(".resultbar").getByText("导入", { exact: true }).click();
+  const file = page.locator(".import input[type=file]");
+  await file.setInputFiles({
+    name: "data.json",
+    mimeType: "application/json",
+    buffer: Buffer.from('[{"name":"a","quantity":"x"}]'),
+  });
+  await expect(page.locator(".import")).toContainText("第 1 行");
+  await file.setInputFiles({
+    name: "data.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      'quantity,note,name\r\n3,\\N,"茶,水"\r\n4,"","a""b"\r\n',
+    ),
+  });
+  await page.getByText("检查新增草稿").click();
+  const modal = page.locator(".ant-modal:visible");
+  await expect(modal.getByLabel("name 1", { exact: true })).toHaveValue(
+    "茶,水",
+  );
+  await expect(modal.getByLabel("name 2", { exact: true })).toHaveValue('a"b');
+  expect(await page.evaluate(() => (window as any).calls)).toEqual([]);
+  await modal.getByText("预览 SQL").click();
+  await expect(modal).toContainText("INSERT INTO");
+  expect(
+    await page.evaluate(() => (window as any).calls[0].records[0].values.note),
+  ).toBeNull();
+});
+test("文件导入 101 行分两批预览，各批独立确认", async ({ page }) => {
+  await page.locator(".resultbar").getByText("导入", { exact: true }).click();
+  await page
+    .locator(".import input[type=file]")
+    .setInputFiles({
+      name: "rows.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "name,quantity\n" +
+          Array.from({ length: 101 }, (_, i) => "r" + i + ",1").join("\n"),
+      ),
+    });
+  await page.getByText("检查新增草稿").click();
+  const modal = page.locator(".ant-modal:visible");
+  await expect(modal).toContainText("剩余 2 批");
+  await modal.getByText("预览 SQL").click();
+  await modal.getByPlaceholder("当前连接密码").fill("fake");
+  await modal.getByText("验证密码并整批提交").click();
+  await expect(modal).toContainText("已提交 100 / 101");
+  await expect(modal.getByLabel("name 1", { exact: true })).toHaveValue("r100");
+  await modal.getByText("放弃草稿").click();
+});

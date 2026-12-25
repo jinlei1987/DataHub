@@ -24,6 +24,13 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
             };
           if (cmd === "execute" && args.action === "catalog")
             return { objects: ["public.orders"], views: [], version: "dev" };
+          if (cmd === "execute" && args.action === "diagnostic")
+            return {
+              rows:
+                args.text === "sessions"
+                  ? [["17", "demo", "active", "IO", "5", "SELECT"]]
+                  : [["17", "20", "demo", "3"]],
+            };
           if (cmd === "execute") {
             calls.push(args.action);
             if (args.action === "describe" && args.text !== "public.orders")
@@ -108,6 +115,12 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
   await db.click(right);
   await expect(menu("断开")).toHaveClass(/disabled/);
   await menu("新建查询").click();
+  await page.getByText("数据库诊断", { exact: true }).click();
+  await expect(page.locator(".diagnostic tbody")).toContainText("active");
+  await page.getByText("锁等待", { exact: true }).click();
+  await expect(page.locator(".diagnostic tbody")).toContainText("20");
+  await page.locator(".ant-drawer-close").click();
+  await page.locator(".diagnostic").waitFor({ state: "hidden" });
   await page.getByTitle("预览 public.orders").click(right);
   await menu("设计表").click();
   await expect(page.getByText("新增字段")).toBeVisible();
@@ -152,6 +165,13 @@ test("连接、表、表头和单元格右键菜单，筛选后修改正确的�
   const tea = page.locator(".cell-value").filter({ hasText: "绿茶" });
   await tea.dblclick();
   await expect(page.getByPlaceholder("新值")).toHaveValue("绿茶");
+  await page.locator(".edit-form").getByText("JSON").click();
+  await expect(page.locator(".edit-form")).toContainText("JSON 格式无效");
+  await page.getByPlaceholder("新值").fill('{"id":9007199254740993}');
+  await page.locator(".edit-form").getByText("格式化").click();
+  await expect(page.getByPlaceholder("新值")).toHaveValue(/9007199254740993/);
+  await page.getByText("对比修改", { exact: true }).click();
+  await expect(page.locator(".cell-diff")).toBeVisible();
   await page.locator(".ant-modal-close").click();
   await page.locator(".ant-modal").waitFor({ state: "hidden" });
   await tea.click(right);

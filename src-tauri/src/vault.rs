@@ -1,14 +1,8 @@
-//! 回收副本仅在进程内解密，密钥由 系统凭据存储保管。
-use crate::credentials::{get_generic_password, set_generic_password};
-use ring::{
-    aead::{self, Aad, LessSafeKey, Nonce, UnboundKey},
-    rand::{SecureRandom, SystemRandom},
-};
+//! 副本沿用原有认证格式，旧密钥只从经用户确认导入的项目密文读取。
+use crate::project_keys;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
-
-const STORE: &str = "dev.datahub.recycle";
-const FAIL: &str = "无法验证回收副本或访问系统凭据存储，已停止操作";
+use zeroize::Zeroizing;
+const FAIL: &str = "无法验证加密副本，请确认项目与旧密钥导入状态";
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Serialize, Deserialize)]
@@ -21,53 +15,44 @@ pub struct Snapshot {
 }
 
 #[derive(Default)]
-pub struct Vault(OnceLock<LessSafeKey>);
+pub struct Vault {
+    #[cfg(test)]
+    fixture: std::sync::OnceLock<Zeroizing<Vec<u8>>>,
+}
 impl Vault {
-    fn key(&self) -> Result<&LessSafeKey> {
-        if let Some(key) = self.0.get() {
-            return Ok(key);
-        }
-        let raw = match get_generic_password(STORE, "master-v1") {
-            Ok(bytes) => bytes,
-            Err(crate::credentials::Error::Missing) => {
-                let mut bytes = vec![0; 32];
-                SystemRandom::new().fill(&mut bytes).map_err(|_| FAIL)?;
-                set_generic_password(STORE, "master-v1", &bytes).map_err(|_| FAIL)?;
-                bytes
-            }
-            Err(_) => return Err(FAIL.into()),
-        };
-        self.init_key(&raw)
+    #[cfg(test)]
+    pub(crate) fn init_key(&self, raw: &[u8]) -> Result<()> {
+        self.fixture
+            .set(Zeroizing::new(raw.to_vec()))
+            .map_err(|_| FAIL.into())
     }
-    pub(crate) fn init_key(&self, raw: &[u8]) -> Result<&LessSafeKey> {
-        let key = UnboundKey::new(&aead::AES_256_GCM, raw).map_err(|_| FAIL)?;
-        Ok(self.0.get_or_init(|| LessSafeKey::new(key)))
+    fn key(&self, identity: &str) -> Result<Zeroizing<Vec<u8>>> {
+        #[cfg(test)]
+        if let Some(k) = self.fixture.get() {
+            return Ok(k.clone());
+        }
+        project_keys::snapshot(identity, false)
     }
     pub fn seal(&self, identity: &str, copy: &Snapshot) -> Result<Vec<u8>> {
-        let mut nonce = [0; 12];
-        SystemRandom::new().fill(&mut nonce).map_err(|_| FAIL)?;
-        let mut data = serde_json::to_vec(copy).map_err(|_| FAIL)?;
-        self.key()?
-            .seal_in_place_append_tag(
-                Nonce::assume_unique_for_key(nonce),
-                Aad::from(identity.as_bytes()),
-                &mut data,
-            )
-            .map_err(|_| FAIL)?;
-        data.extend_from_slice(&nonce);
-        Ok(data)
+        project_keys::seal(
+            &self.key(identity)?,
+            identity,
+            &Zeroizing::new(serde_json::to_vec(copy).map_err(|_| FAIL)?),
+        )
     }
-    pub fn open(&self, identity: &str, mut data: Vec<u8>) -> Result<Snapshot> {
-        let split = data.len().checked_sub(12).ok_or(FAIL)?;
-        let (payload, nonce) = data.split_at_mut(split);
-        let plain = self
-            .key()?
-            .open_in_place(
-                Nonce::try_assume_unique_for_key(nonce).map_err(|_| FAIL)?,
-                Aad::from(identity.as_bytes()),
-                payload,
-            )
-            .map_err(|_| FAIL)?;
-        serde_json::from_slice(plain).map_err(|_| FAIL.into())
+    pub fn open(&self, identity: &str, data: Vec<u8>) -> Result<Snapshot> {
+        let key = self.key(identity)?;
+        let plain = project_keys::open(&key, identity, data.clone()).or_else(|_| {
+            let old = project_keys::snapshot(identity, true).map_err(|_| FAIL.to_string())?;
+            let aad = if identity.starts_with("opshub-archive-v2/") {
+                "datahub-user-query-v1"
+            } else if identity.starts_with("opshub-workspace-v2/") {
+                "opshub-workspace-v1"
+            } else {
+                identity
+            };
+            project_keys::open(&old, aad, data)
+        })?;
+        serde_json::from_slice(&Zeroizing::new(plain)).map_err(|_| FAIL.into())
     }
 }

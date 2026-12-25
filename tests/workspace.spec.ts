@@ -136,6 +136,53 @@ test("侧栏按钮和快捷键保持筛选，状态栏显示版本", async ({ pa
   await button.click();
 });
 
+test("macOS 全屏时品牌对齐导航，退出全屏后恢复红绿灯留白", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
+        transformCallback: () => 1,
+        unregisterCallback: () => {},
+        invoke: async (cmd: string) => {
+          if (cmd === "inventory") return { profiles: [], drivers: [] };
+          if (cmd === "plugin:window|is_fullscreen") {
+            sessionStorage.setItem("lastCheckedHeight", String(innerHeight));
+            const state = sessionStorage.getItem("fullscreen");
+            if (state === "exiting")
+              sessionStorage.setItem("fullscreen", "off");
+            return state === "on" || state === "exiting";
+          }
+          return 1;
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  const logo = page.locator(".top .brand img");
+  const left = () => logo.evaluate((el) => el.getBoundingClientRect().left);
+  await expect.poll(left).toBe(96);
+  await page.setViewportSize({ width: 1512, height: 949 });
+  await page.waitForFunction(
+    () => sessionStorage.getItem("lastCheckedHeight") === "949",
+  );
+  expect(await left()).toBe(96);
+  await page.evaluate(() => sessionStorage.setItem("fullscreen", "on"));
+  await page.setViewportSize({ width: 1512, height: 982 });
+  await expect.poll(left).toBe(18);
+  await page.reload();
+  await expect.poll(left).toBe(18);
+  const bounds = (await logo.boundingBox())!;
+  const rail = (await page.locator(".space-rail").boundingBox())!;
+  expect(bounds.x + bounds.width / 2).toBe(rail.x + rail.width / 2);
+  await page.getByTitle("切换侧边栏 ⌘ B").click();
+  expect(await left()).toBe(18);
+  await page.evaluate(() => sessionStorage.setItem("fullscreen", "exiting"));
+  await page.setViewportSize({ width: 1370, height: 850 });
+  await expect.poll(left).toBe(96);
+});
+
 test("品牌与标签同处顶栏，收起侧栏仍可见，最窄时保留刷新和新建按钮", async ({
   page,
 }) => {

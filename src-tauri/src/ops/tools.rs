@@ -16,7 +16,10 @@ awk '/^cpu / {printf "cpu %.0f %.0f\n",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6;exit}' /pro
 awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{print "mem",t,a}' /proc/meminfo
 df -Pk / | awk 'NR==2{print "disk",$2,$3}'
 awk 'NR>2 && $1!="lo:"{r+=$2;t+=$10} END{printf "net %.0f %.0f\n",r,t}' /proc/net/dev
-(ps -eo pid=,pcpu=,pmem=,comm= --sort=-pcpu 2>/dev/null || ps -o pid,comm | awk 'NR>1{print $1,"-","-",$2}') | head -n 30"#;
+awk '{print "load",$1,$2,$3}' /proc/loadavg
+df -Pk | awk 'NR>1 && $1 ~ /^\/dev\// {print "mount",$2,$3,$6}' | head -n 64
+awk '$3 ~ /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ {print "io",$3,$6,$10}' /proc/diskstats | head -n 64
+(ps -eo pid=,pcpu=,pmem=,stat=,rss=,etime=,comm= --sort=-pcpu 2>/dev/null || ps -o pid,comm | awk 'NR>1{print $1,"-","-",$2}') | head -n 30"#;
 const NO_OUTPUT: &str = "无法打开执行通道，请确认主机支持独立命令会话";
 const COMMAND_TIMEOUT: &str = "等待结果超时，远端命令可能仍在执行，请核对后再试";
 pub(super) async fn execute(client: &Transport, cmd: &str, seconds: u64) -> Result<Value> {

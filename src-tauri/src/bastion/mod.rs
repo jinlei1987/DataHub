@@ -18,7 +18,7 @@ pub struct Binding {
     asset: String,
     service: String,
     service_port: u16,
-    target_id: String,
+    pub(crate) target_id: String,
     session: String,
 }
 #[derive(Serialize)]

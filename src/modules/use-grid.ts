@@ -162,6 +162,16 @@ export function useGrid() {
   function jump(n: number, count = false) {
     const t = ws.tab;
     if (!t || t.running || !Number.isSafeInteger(n) || n < 1) return;
+    if (
+      !remote.value &&
+      pages.value === page.value &&
+      n === page.value + 1 &&
+      !t.filter &&
+      ws.canLoad(t)
+    ) {
+      void ws.loadMore(t, true);
+      return;
+    }
     t.selection = undefined;
     t.page = Math.min(n, pages.value ?? 10000000);
     clear();
@@ -391,11 +401,26 @@ export function useGrid() {
     );
   }
   const exporting = ref(false);
+  const exported = ref(0);
+  let aborted = false,
+    fetching = "";
+  function cancelExport() {
+    aborted = true;
+    if (fetching) void api("cancel", { requestId: fetching }).catch(() => {});
+  }
+  onBeforeUnmount(cancelExport);
+  watch(() => ws.tab, cancelExport);
   async function download(scope: string) {
     const r = result.value,
       t = ws.tab;
     if (!r || !t || exporting.value) return;
     exporting.value = true;
+    aborted = false;
+    exported.value = 0;
+    let stream = "",
+      consumed = false;
+    const write = (action: string, text = "") =>
+      api<string>("csv_stream", { id: stream, action, text });
     try {
       let cols = visible.value,
         rows = (scope === "page" ? current.value : indices.value).map(
@@ -407,32 +432,99 @@ export function useGrid() {
           .slice(rectangle.value.top, rectangle.value.bottom + 1)
           .map((i) => r.rows[i]);
       }
-      if (scope === "all" && remote.value) {
-        if (!r.stable) throw Error("没有稳定主键，无法保证跨页导出顺序");
-        if (t.filter) throw Error("请清空页内搜索后使用服务端筛选");
-        rows = [];
+      const fullQuery = scope === "cursor";
+      if (fullQuery || (scope === "all" && remote.value)) {
+        if (fullQuery) {
+          if (t.running || !t.cursor) throw Error("请等待查询完成");
+          t.streaming = true;
+        }
+        if (!fullQuery && !r.stable)
+          throw Error("没有稳定主键，无法保证跨页导出顺序");
+        if (!fullQuery && t.filter)
+          throw Error("请清空页内搜索后使用服务端筛选");
         const params = JSON.parse(ws.browseArgs(t, 1, 500));
         params.count = false;
-        for (; params.page <= 20; params.page++) {
-          const page = displayResult(
-            await api<Result>("execute", {
-              id: t.id,
-              action: "browse",
-              requestId: crypto.randomUUID(),
-              text: JSON.stringify(params),
-            }),
-          );
+        const render = (values: (string | null)[], data = true) =>
+          cols
+            .map((j) => resultCell(values[j], "csv", data && numeric(j)))
+            .join(",");
+        for (; ; params.page++) {
+          if (aborted || ws.tab !== t || t.result !== r) return;
+          fetching = crypto.randomUUID();
+          // 游标只有一次读取机会。已显示的行也按 500 行拆开，避免大 IPC 包。
+          const start = (params.page - 1) * 500;
+          const page = fullQuery
+            ? start < r.rows.length
+              ? { ...r, rows: r.rows.slice(start, start + 500), more: true }
+              : await ws.nextBatch(t, fetching)
+            : displayResult(
+                await api<Result>("execute", {
+                  id: t.id,
+                  action: "browse",
+                  requestId: fetching,
+                  text: JSON.stringify(params),
+                }),
+              );
+          if (fullQuery && start >= r.rows.length) consumed = true;
+          fetching = "";
+          if (aborted || ws.tab !== t || t.result !== r) return;
           if (
-            ws.tab !== t ||
-            !page.stable ||
-            page.columns.join("\0") !== r.columns.join("\0")
+            (!fullQuery && !page.stable) ||
+            page.columns.join("\0") !== r.columns.join("\0") ||
+            (page.more && !page.rows.length)
           )
-            throw Error("表或标签已变化，请重试");
-          rows.push(...page.rows);
+            throw Error("表结构或分页已变化，请重试");
+          const lines = page.rows.map((row) => render(row));
+          if (!stream) {
+            lines.unshift("\uFEFF" + render(r.columns, false));
+            const ok = await new Promise<boolean>((resolve) =>
+              Modal.confirm({
+                title:
+                  (fullQuery ? "导出完整查询结果 · " : "导出全部匹配数据 · ") +
+                  cols.length +
+                  " 列",
+                content: h("div", [
+                  fullQuery
+                    ? "按 SQL 原顺序导出可见列，忽略页内查找与排序。读取后续数据后游标将结束，如需再次加载请重新运行查询。"
+                    : "分批读取，期间数据变化可能导致重复或遗漏。请选择新文件名。",
+                  h(
+                    "pre",
+                    {
+                      style: {
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                      },
+                    },
+                    lines
+                      .slice(0, 4)
+                      .map((s) => s.slice(0, 160))
+                      .join("\n"),
+                  ),
+                ]),
+                okText: "选择文件",
+                cancelText: "取消",
+                onOk: () => {
+                  resolve(true);
+                },
+                onCancel: () => {
+                  resolve(false);
+                },
+              }),
+            );
+            if (!ok || aborted) return;
+            stream = await write("begin");
+            if (!stream) return;
+          }
+          if (aborted || ws.tab !== t || t.result !== r) return;
+          await write("append", lines.join("\r\n") + "\r\n");
+          exported.value += page.rows.length;
           if (!page.more) break;
-          if (params.page === 20)
-            throw Error("匹配超过 1 万行，请缩小筛选范围，未导出部分数据");
         }
+        if (aborted || ws.tab !== t || t.result !== r) return;
+        await write("finish");
+        stream = "";
+        message.success("已导出 " + exported.value + " 行");
+        return;
       }
       if (desktop) {
         const preview = [
@@ -480,6 +572,12 @@ export function useGrid() {
     } catch (e) {
       message.error(String(e));
     } finally {
+      if (scope === "cursor") {
+        t.streaming = false;
+        if (consumed) ws.releaseCursor(t);
+      }
+      fetching = "";
+      if (stream) await write("cancel").catch(() => {});
       exporting.value = false;
     }
   }
@@ -520,6 +618,8 @@ export function useGrid() {
     selection,
     download,
     exporting,
+    exported,
+    cancelExport,
     clear,
   };
 }

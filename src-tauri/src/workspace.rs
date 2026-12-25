@@ -66,11 +66,12 @@ pub async fn sql_file(content: Option<String>) -> Result<Option<String>, String>
     Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
 }
 
-// 仅在用户主动选择文件后保存查询与历史。文件绑定本机钥匙串，和回收副本的用途分离。
+// 仅在用户主动选择文件后保存查询与历史。文件绑定本机项目密钥，和回收副本的用途分离。
 #[tauri::command]
 pub async fn query_archive(
     service: tauri::State<'_, crate::service::Service>,
     content: Option<String>,
+    project: String,
 ) -> Result<Option<String>, String> {
     let dialog = rfd::AsyncFileDialog::new().add_filter("OpsHub 加密查询", &["dhquery"]);
     let check = |path: &std::path::Path| -> Result<(), String> {
@@ -82,7 +83,8 @@ pub async fn query_archive(
         }
         Ok(())
     };
-    let aad = "datahub-user-query-v1";
+    crate::project_keys::guard(&project)?;
+    let aad = &format!("opshub-archive-v2/{project}");
     if let Some(text) = content {
         if text.len() > 2_000_000 {
             return Err("查询存档超过 2 MB".into());
@@ -125,4 +127,76 @@ pub async fn query_archive(
         .try_lock()
         .map_err(|_| "请等待回收操作完成")?;
     Ok(Some(service.bin.vault.open(aad, data)?.name))
+}
+
+// 本机草稿独立于查询历史，固定路径、独立 AAD，原子替换后才丢弃旧快照。
+#[tauri::command]
+pub fn workspace_snapshot(
+    service: tauri::State<'_, crate::service::Service>,
+    content: Option<String>,
+    project: String,
+) -> Result<Option<String>, String> {
+    use std::io::Write;
+    let name = if project.is_empty() {
+        "demo".to_string()
+    } else {
+        uuid::Uuid::parse_str(&project)
+            .map_err(|_| "项目无效")?
+            .to_string()
+    };
+    let path = service.db.0.with_extension(format!("{name}.workspace"));
+    let aad = &format!("opshub-workspace-v2/{project}");
+    let fail = "无法读写加密工作区";
+    let _guard = service
+        .bin
+        .lock
+        .try_lock()
+        .map_err(|_| "操作忙，请稍后再试")?;
+    let vault = &service.bin.vault;
+    if let Some(name) = content {
+        crate::project_keys::guard(&project)?;
+        if name.is_empty() {
+            if path.try_exists().map_err(|_| fail)? {
+                std::fs::remove_file(path).map_err(|_| fail)?;
+            }
+            return Ok(None);
+        }
+        if name.len() > 2_000_000 {
+            return Err("工作区草稿超过 2 MB".into());
+        }
+        let bytes = vault.seal(
+            aad,
+            &crate::vault::Snapshot {
+                name,
+                edit: None,
+                ttl: 0,
+                value: vec![],
+            },
+        )?;
+        let mut temp =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or(fail)?).map_err(|_| fail)?;
+        temp.write_all(&bytes).map_err(|_| fail)?;
+        temp.as_file().sync_all().map_err(|_| fail)?;
+        temp.persist(path).map_err(|_| fail)?;
+        return Ok(None);
+    }
+    let path = if !path.try_exists().map_err(|_| fail)?
+        && crate::project_keys::get(&project, "dev.datahub.recycle", "master-v1").is_ok()
+    {
+        service.db.0.with_extension("workspace")
+    } else {
+        path
+    };
+    if !path.try_exists().map_err(|_| fail)? {
+        return Ok(None);
+    }
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| fail)?;
+    if !meta.is_file() || meta.len() > 8_100_000 {
+        return Err(fail.into());
+    }
+    Ok(Some(
+        vault
+            .open(aad, std::fs::read(path).map_err(|_| fail)?)?
+            .name,
+    ))
 }

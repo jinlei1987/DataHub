@@ -14,7 +14,7 @@ export function releaseModels(keys: string[]) {
 }
 </script>
 <script setup lang="ts">
-import { atCursor } from "../api/sql";
+import { codeOnly, atCursor } from "../api/sql";
 import { onMounted, onBeforeUnmount, ref, watch } from "vue";
 import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 import "monaco-editor/esm/vs/basic-languages/sql/sql.contribution";
@@ -33,6 +33,14 @@ let previous = "";
 function retain() {
   const state = editor.saveViewState();
   if (previous && state && models.has(previous)) positions.set(previous, state);
+}
+function statement() {
+  const model = editor?.getModel(),
+    pos = editor?.getPosition();
+  return (
+    selection()?.trim() ||
+    (model && pos ? atCursor(model.getValue(), model.getOffsetAt(pos)) : "")
+  );
 }
 function currentStatement() {
   const model = editor.getModel(),
@@ -129,7 +137,37 @@ onMounted(() => {
     fixedOverflowWidgets: true,
   });
   selectModel();
+  function lint() {
+    const model = editor.getModel();
+    if (!model || model.getLanguageId() !== "sql") return;
+    const code = codeOnly(model.getValue());
+    const stack: number[] = [],
+      issues: monaco.editor.IMarkerData[] = [];
+    function flag(i: number, message: string) {
+      if (issues.length >= 20) return;
+      const start = model!.getPositionAt(i);
+      issues.push({
+        severity: monaco.MarkerSeverity.Warning,
+        message,
+        startLineNumber: start.lineNumber,
+        endLineNumber: start.lineNumber,
+        startColumn: start.column,
+        endColumn: start.column + 1,
+      });
+    }
+    for (let i = 0; i < code.length; i++) {
+      if (code[i] === "(") stack.push(i);
+      if (code[i] === ")" && stack.pop() === undefined) flag(i, "多余的右括号");
+    }
+    for (const i of stack) flag(i, "缺少右括号");
+    for (const match of code.matchAll(/,\s*\bfrom\b/gi))
+      flag(match.index!, "FROM 前有多余的逗号");
+    monaco.editor.setModelMarkers(model, "sql-hints", issues);
+  }
+  lint();
+  editor.onDidChangeModel(lint);
   editor.onDidChangeModelContent(() => {
+    lint();
     if (ws.tab && models.get(ws.active) === editor.getModel())
       ws.tab.text = editor.getValue();
   });
@@ -141,7 +179,7 @@ onMounted(() => {
     monaco.languages.registerCompletionItemProvider("sql", {
       triggerCharacters: ["."],
       async provideCompletionItems(model, pos) {
-        if (!ws.tab) return { suggestions: [] };
+        if (!ws.tab || model !== editor.getModel()) return { suggestions: [] };
         const w = model.getWordUntilPosition(pos);
         const range = new monaco.Range(
           pos.lineNumber,
@@ -156,17 +194,20 @@ onMounted(() => {
           .slice(0, w.startColumn - 1)
           .match(/([\w$]+)\.$/)?.[1];
         if (alias && catalog?.paging) {
+          const current = atCursor(model.getValue(), model.getOffsetAt(pos));
           const from = Array.from(
-            model
-              .getValue()
-              .matchAll(
-                /\b(?:from|join)\s+([`"\w$.]+)(?:\s+(?:as\s+)?([\w$]+))?/gi,
-              ),
+            current.matchAll(
+              /\b(?:from|join)\s+([`"\w$.]+)(?:\s+(?:as\s+)?([\w$]+))?/gi,
+            ),
           );
-          const name =
-            from
-              .find((m) => m[2]?.toLowerCase() === alias.toLowerCase())?.[1]
-              ?.replace(/[`"]/g, "") || alias;
+          const code = codeOnly(current);
+          const sources = from.filter(
+            (m) =>
+              code.slice(m.index, m.index! + 4).trim() &&
+              m[2]?.toLowerCase() === alias.toLowerCase(),
+          );
+          if (sources.length > 1) return { suggestions: [] };
+          const name = sources[0]?.[1].replace(/[`"]/g, "") || alias;
           const matches = catalog.objects.filter(
             (x) => x === name || x.endsWith("." + name),
           );
@@ -204,6 +245,16 @@ onMounted(() => {
           "COUNT",
           "LEFT JOIN",
           "DISTINCT",
+          "INNER JOIN",
+          "RIGHT JOIN",
+          "IS NULL",
+          "IS NOT NULL",
+          "HAVING",
+          "OFFSET",
+          "CASE WHEN",
+          "UNION ALL",
+          "PARTITION BY",
+          "ROW_NUMBER() OVER ()",
           ...(ws.catalogs[ws.tab.id]?.objects ?? []),
           ...(ws.tab.result?.columns ?? []),
         ];
@@ -248,6 +299,6 @@ onBeforeUnmount(() => {
   editor?.dispose();
   providers.forEach((p) => p.dispose());
 });
-defineExpose({ currentStatement, selection, formatQuery, cursor });
+defineExpose({ statement, currentStatement, selection, formatQuery, cursor });
 </script>
 <template><div ref="host" class="editor"></div></template>

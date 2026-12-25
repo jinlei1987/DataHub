@@ -123,7 +123,7 @@ function duplicate(name: string) {
             ' · ' +
             t.name +
             ' · ' +
-            ws.connections.find((c) => c.id === t.id)?.profile.name
+            ws.connectionName(t.id)
           "
           @click="ws.activateTab(t.key)"
           @mousedown.middle.prevent
@@ -133,10 +133,7 @@ function duplicate(name: string) {
           <component v-else :is="tabTypes[tabKind(t)].icon" /><span
             >{{ t.pinned ? "◆ " : "" }}{{ t.name
             }}{{
-              duplicate(t.name)
-                ? " · " +
-                  ws.connections.find((c) => c.id === t.id)?.profile.name
-                : ""
+              duplicate(t.name) ? " · " + ws.connectionName(t.id) : ""
             }}</span
           ><small v-if="t.view === 'design'" class="design-tag">设计</small>
           <i v-if="ws.dirtyTab(t)" class="edited" title="内容已修改" />
@@ -223,7 +220,7 @@ function duplicate(name: string) {
         "
       >
         <component :is="tabTypes[tabKind(t)].icon" /> {{ t.name }} ·
-        {{ ws.connections.find((c) => c.id === t.id)?.profile.name }}
+        {{ ws.connectionName(t.id) }}
       </button>
     </div></a-modal
   >
@@ -244,6 +241,7 @@ function duplicate(name: string) {
           : '确认关闭'
     "
     cancel-text="取消"
+    :ok-button-props="{ danger: ws.prompt?.remove }"
     :mask-closable="false"
     @ok="ws.resolveClose(true)"
     @cancel="ws.resolveClose(false)"
@@ -255,7 +253,7 @@ function duplicate(name: string) {
       </p>
       <p v-if="ws.prompt.disconnect">
         该连接下的标签和最近关闭记录会被清除。{{
-          ws.prompt.remove ? "同时移除已保存的凭据。" : ""
+          ws.prompt.remove ? "同时移除本机连接配置和已保存的凭据。" : ""
         }}数据库内容不变。
       </p>
       <p v-else>

@@ -27,6 +27,7 @@ import { useOps, type Asset } from "../../stores/ops";
 const props = defineProps<{
   asset: Asset;
   hosts: Asset[];
+  docker?: { id: string; container: string; shell: string; name: string };
   tabKey: string;
   visible: boolean;
   autoConnect: boolean;
@@ -39,8 +40,10 @@ const emit = defineEmits<{
   focus: [];
   remove: [];
   connected: [string];
+  cwd: [string];
   host: [string];
   started: [];
+  reopen: [];
 }>();
 const hub = useOps(),
   box = ref<HTMLElement>(),
@@ -90,6 +93,52 @@ function send(text: string) {
       : api("ssh_input", { session, text })
   ).catch((e) => {
     if (id.value === session) message.error(String(e));
+  });
+}
+// 终端报告只用于定位 SFTP，不把收到的控制序列当作 shell 输入。
+function reportDirectory(uri: string) {
+  if (!id.value || props.docker) return true;
+  try {
+    const path = uri.startsWith("/")
+      ? uri
+      : decodeURIComponent(uri.match(/^file:\/\/[^/]*(\/.*)$/)?.[1] ?? "");
+    if (
+      path.startsWith("/") &&
+      path.length <= 4096 &&
+      !/[\x00-\x1f\x7f]/.test(path)
+    )
+      emit("cwd", path);
+  } catch {
+    /* 忽略不完整的 OSC 转义 */
+  }
+  return true;
+}
+function changeDirectory(path?: string) {
+  const session = id.value;
+  if (
+    !session ||
+    props.docker ||
+    (path !== undefined &&
+      (!path.startsWith("/") || /[\x00-\x1f\x7f]/.test(path)))
+  )
+    return;
+  const command = path
+    ? "cd -- '" + path.replaceAll("'", "'\\''") + "'"
+    : String.raw`__opshub_pwd() { printf '\033]7;%s\007' "$PWD"; }; if [ -n "$ZSH_VERSION" ]; then autoload -Uz add-zsh-hook && add-zsh-hook precmd __opshub_pwd; elif [ -n "$BASH_VERSION" ] && (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0]==5 && BASH_VERSINFO[1]>=1) )); then case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in *__opshub_pwd*) ;; *) PROMPT_COMMAND+=(__opshub_pwd) ;; esac; else echo '需要 Bash 5.1+ 或 Zsh'; fi; __opshub_pwd`;
+  Modal.confirm({
+    title: path ? "切换终端目录" : "启用目录联动",
+    content:
+      mask(hub.describe(props.asset)) +
+      " · 请确认当前终端停在空白 Shell 提示符。" +
+      (path
+        ? mask(command)
+        : "仅在本次 Bash 5.1+ / Zsh 会话中添加提示符钩子，向文件面板报告当前目录。"),
+    okText: "发送到终端",
+    cancelText: "取消",
+    onOk: () => {
+      if (props.active && props.visible && id.value === session)
+        send(command + "\r");
+    },
   });
 }
 function paste(text: string) {
@@ -144,11 +193,12 @@ function finish(session: string, broken = false) {
   hub.shells = hub.shells.filter((x) => x.session !== session);
   emit("connected", "");
   state.value = "已断开";
-  term?.writeln("\r\n[SSH 会话结束]");
+  term?.writeln(props.docker ? "\r\n[容器终端已结束]" : "\r\n[SSH 会话结束]");
   const auth = props.asset.ssh;
   if (
     !disposed &&
     broken &&
+    !props.docker &&
     auth?.reconnect &&
     (props.asset.hasKey || (auth.mode === "key" && auth.remember)) &&
     tries < 3
@@ -175,6 +225,7 @@ function disconnect() {
 function connect() {
   if (id.value || disposed || waiting.value || entry.value) return;
   if (
+    !props.docker &&
     props.asset.ssh &&
     !props.asset.hasKey &&
     (!props.asset.ssh.remember || props.asset.ssh.mode === "password")
@@ -202,7 +253,27 @@ async function start(automatic = false) {
     resize();
     const initial = [term.cols, term.rows];
     if (props.visible && props.active) term.focus();
-    if (auth) {
+    if (props.docker) {
+      const output = new Channel<number[]>();
+      const events = new Channel<{ data: number[] } | { end: boolean }>();
+      output.onmessage = (bytes) => {
+        if (session !== id.value) return;
+        if (bytes.length) term?.write(new Uint8Array(bytes));
+        else finish(session);
+      };
+      events.onmessage = (event) => {
+        if (session !== id.value) return;
+        if ("data" in event) term?.write(new Uint8Array(event.data));
+        else finish(session);
+      };
+      await api("docker_terminal", {
+        ...props.docker,
+        session,
+        size: initial,
+        output,
+        events,
+      });
+    } else if (auth) {
       const output = new Channel<{ data: number[] } | { end: boolean }>();
       output.onmessage = (event) => {
         if (session !== id.value) return;
@@ -240,7 +311,7 @@ async function start(automatic = false) {
     if (term.cols !== initial[0] || term.rows !== initial[1])
       sendSize(term.cols, term.rows);
     state.value = auth ? "已连接" : "交互会话";
-    if (auth) {
+    if (auth && !props.docker) {
       hub.shells.push({
         session,
         assetId: props.asset.id,
@@ -349,6 +420,7 @@ onMounted(() => {
   term.loadAddon(fit);
   term.loadAddon(finder);
   term.open(el);
+  term.parser.registerOscHandler(7, reportDirectory);
   term.parser.registerOscHandler(52, () => true);
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown" || !(e.metaKey || (e.ctrlKey && e.shiftKey)))
@@ -386,7 +458,7 @@ onBeforeUnmount(() => {
   term?.dispose();
   term = undefined;
 });
-defineExpose({ find, connect, disconnect });
+defineExpose({ changeDirectory, find, connect, disconnect });
 </script>
 <template>
   <section
@@ -407,7 +479,8 @@ defineExpose({ find, connect, disconnect });
           {{ names[host.env] }} · {{ mask(host.name) }}
         </option>
       </select>
-      <b v-else>终端 {{ number }}</b>
+      <b v-else-if="docker">{{ mask(docker.name) }} · {{ docker.shell }}</b
+      ><b v-else>终端 {{ number }}</b>
       <small role="status" class="session-state" :title="state">
         <Loader2
           v-if="waiting || (id && !ready)"
@@ -421,7 +494,9 @@ defineExpose({ find, connect, disconnect });
       <button v-if="id || waiting" @click.stop="disconnect">
         <Unplug />{{ waiting ? "取消重连" : ready ? "断开" : "取消连接" }}
       </button>
-      <button v-else class="play" @click="connect"><Plug />连接 SSH</button>
+      <button v-else class="play" @click="docker ? emit('reopen') : connect()">
+        <Plug />{{ docker ? "进入容器" : "连接 SSH" }}
+      </button>
       <button v-if="split" title="关闭此终端" @click.stop="remove">
         <X />
       </button>

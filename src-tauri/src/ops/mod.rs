@@ -1,12 +1,16 @@
+pub(crate) mod containers;
 mod docker;
+pub(crate) mod engine;
 pub(crate) mod files;
+pub(crate) mod host;
 mod llm;
 pub(crate) mod managed;
 pub(crate) mod repository;
 pub(crate) mod ssh;
 pub(crate) mod tools;
+pub(crate) mod tunnel;
 
-use crate::{audit, credentials, service::Service};
+use crate::{audit, project_keys, service::Service};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 pub use ssh::Sessions;
@@ -130,7 +134,12 @@ fn audited<T>(action: &str, id: Uuid, r: Result<T>) -> Result<T> {
 const DEMO_PROJECT: &str = "演示项目";
 
 #[tauri::command]
-pub fn project_save(service: State<Service>, id: String, name: String) -> Result<String> {
+pub fn project_save(
+    service: State<Service>,
+    id: String,
+    name: String,
+    password: Option<String>,
+) -> Result<String> {
     valid_name(&name)?;
     if matches!(name.trim(), "未分组" | DEMO_PROJECT) {
         return Err("请使用其他项目名称".into());
@@ -143,9 +152,12 @@ pub fn project_save(service: State<Service>, id: String, name: String) -> Result
     audited(
         "project_save",
         key,
-        service
-            .db
-            .save_project(&key.to_string(), &name, id.is_empty()),
+        if id.is_empty() {
+            project_keys::create(&key.to_string(), &name, password.unwrap_or_default())
+        } else {
+            project_keys::guard(&id)?;
+            service.db.save_project(&id, &name, false)
+        },
     )?;
     Ok(key.to_string())
 }
@@ -160,12 +172,14 @@ pub fn project_link(service: State<Service>, connection: String, project: String
 
 #[tauri::command]
 pub async fn asset_save(
+    links: State<'_, managed::Links>,
     tested: State<'_, managed::Tested>,
     service: State<'_, Service>,
     mut asset: Asset,
     secret: String,
     forget: bool,
 ) -> Result<String> {
+    project_keys::guard(&asset.project)?;
     let key = if asset.id.is_empty() {
         Uuid::new_v4()
     } else {
@@ -176,16 +190,28 @@ pub async fn asset_save(
         audited(
             "ssh_verify",
             key,
-            managed::prepare(&repo, &mut asset, &secret, forget, tested.take().as_ref()).await,
+            managed::prepare(
+                &links,
+                &repo,
+                &mut asset,
+                &secret,
+                forget,
+                tested.take().as_ref(),
+            )
+            .await,
         )?;
     }
-    let r = tauri::async_runtime::spawn_blocking(move || save(&repo, asset, key, &secret, forget))
-        .await
-        .map_err(|_| "保存资源失败")?;
+    let links = links.inner().clone();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        save(&links, &repo, asset, key, &secret, forget)
+    })
+    .await
+    .map_err(|_| "保存资源失败")?;
     audited("asset_save", key, r)?;
     Ok(key.to_string())
 }
 fn save(
+    links: &managed::Links,
     repo: &crate::repository::Repository,
     mut asset: Asset,
     key: Uuid,
@@ -242,21 +268,14 @@ fn save(
             asset.key_ref.clone_from(&prev.key_ref)
         }
     }
-    // 先写入独立凭据，再切换数据库引用，避免保存失败时覆盖原密钥。
-    if remember && !secret.is_empty() {
+    let value = (remember && !secret.is_empty()).then_some(secret);
+    if value.is_some() {
         asset.key_ref = Uuid::new_v4().to_string();
-        credentials::set_generic_password(store, &asset.key_ref, secret.as_bytes())
-            .map_err(|_| "无法保存系统凭据")?;
     }
-    let result = repo.store_asset(&mut asset, old.as_ref());
-    if result.is_err() && remember && !secret.is_empty() {
-        let _ = credentials::delete_generic_password(store, &asset.key_ref);
-    }
-    result?;
+    repo.store_asset_secret(&mut asset, old.as_ref(), store, value)?;
     if let Some(prev) = old {
-        if !prev.key_ref.is_empty() && prev.key_ref != asset.key_ref {
-            credentials::delete_generic_password(store, &prev.key_ref)
-                .map_err(|_| "配置已保存，但旧凭据未能清理，请检查系统凭据存储")?;
+        if prev.kind == "ssh" && !managed::reusable(&prev, &asset) {
+            links.forget(&prev);
         }
     }
     Ok(())
@@ -274,69 +293,12 @@ pub async fn model_request(
         String::new()
     } else {
         String::from_utf8(
-            credentials::get_generic_password(STORE, &asset.key_ref)
+            project_keys::get(&asset.project, STORE, &asset.key_ref)
                 .map_err(|_| "无法读取 API Key，请编辑后重新保存")?,
         )
         .map_err(|_| "凭据格式无效")?
     };
     llm::request(&asset, &key, &model, &messages).await
-}
-
-#[tauri::command]
-pub async fn docker_request(
-    service: State<'_, Service>,
-    id: String,
-    action: String,
-    container: String,
-) -> Result<Value> {
-    let a = service.db.asset(&id, "docker")?;
-    let via = service.db.docker_host(&a)?;
-    let target = via
-        .as_ref()
-        .map(|s| {
-            s.bastion
-                .as_ref()
-                .map(|b| b.description())
-                .unwrap_or_else(|| format!("{}@{}:{}", s.user, s.host, s.port))
-        })
-        .unwrap_or_else(|| "本机 Docker".into());
-    let op = docker::operation(&action, &container)?;
-    if let Some(verb) = op.change {
-        let sure = rfd::AsyncMessageDialog::new()
-            .set_title("确认容器操作")
-            .set_description(format!(
-                "确认{verb}容器？可能中断正在运行的服务。\n{} · {} · {}\n{}\n容器 ID  {}",
-                service.db.project_name(&a.project)?,
-                a.env,
-                a.name,
-                target,
-                container
-            ))
-            .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                verb.into(),
-                "取消".into(),
-            ))
-            .show()
-            .await;
-        if !matches!(sure,rfd::MessageDialogResult::Custom(ref text) if text==verb)
-            && !matches!(sure, rfd::MessageDialogResult::Ok)
-        {
-            return Ok(json!({"cancelled":true}));
-        }
-    }
-    let mut via = via;
-    if let Some(host) = via.as_mut() {
-        ssh::resolve(host).await?;
-    }
-    let r = docker::execute(via.as_ref(), &op).await;
-    if op.change.is_some() {
-        audit(
-            &format!("docker_{action}_{}", &container[..12]),
-            uuid(&id)?,
-            r.is_ok(),
-        );
-    }
-    r
 }
 
 #[cfg(test)]
